@@ -292,7 +292,18 @@ std::array<int, 2> readEdgeVtk(std::ifstream &in, bool debug = true) {
   return edge;
 }
 
-ModelFeatures readVtkGeom(std::string fname, bool debug) {
+std::array<int, 3> readTriangleVtk(std::ifstream &in, bool debug = true) {
+  int numPoints;
+  in >> numPoints;
+  assert(numPoints == 3);
+
+  std::array<int, 3> tri;
+  in >> tri[0] >> tri[1] >> tri[2];
+
+  return tri;
+}
+
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool debug) {
   std::ifstream vtkFile(fname);
   if (!vtkFile.is_open()) {
     fprintf(stderr, "failed to open VTK geom file %s\n", fname.c_str());
@@ -325,55 +336,132 @@ ModelFeatures readVtkGeom(std::string fname, bool debug) {
   std::string dataType;
   vtkFile >> keyword >> numPoints >> dataType;
   assert(keyword == "POINTS");
-  geom.numVtx = numPoints;
 
-  geom.vtx_x.reserve(geom.numVtx);
-  geom.vtx_y.reserve(geom.numVtx);
-  geom.verts.reserve(geom.numVtx);
-  geom.vtxIds.reserve(geom.numVtx);
+  std::vector<double> all_vertices_x, all_vertices_y;
+  all_vertices_x.reserve(numPoints);
+  all_vertices_y.reserve(numPoints);
 
   // point coordinates
-  for (int i = 0; i < geom.numVtx; i++) {
+  for (int i = 0; i < numPoints; i++) {
     auto pt = readPointVtk(vtkFile, debug);
-    geom.verts.push_back(i);
-    geom.vtx_x.push_back(pt[0]);
-    geom.vtx_y.push_back(pt[1]);
+    all_vertices_x.push_back(pt[0]);
+    all_vertices_y.push_back(pt[1]);
     if (debug)
-      std::cout << "pt " << geom.vtx_x[i] << ", " << geom.vtx_y[i] << std::endl;
+      std::cout << "pt " << all_vertices_x[i] << ", " << all_vertices_y[i] << std::endl;
   }
 
-  // Read lines
-  vtkFile >> keyword >> geom.numEdges;
+  // Read lines or polygons
+  vtkFile >> keyword;
+  assert(keyword == "LINES" || keyword == "POLYGONS");
+  const bool hasPolygons = (keyword == "POLYGONS");
+  if (hasPolygons != expectBoundaryTriangles) {
+    fprintf(stderr, "ERROR: VTK geom file %s %s a POLYGONS section but the "
+                     "'boundary-triangles' contour flag was %sset\n",
+            fname.c_str(), hasPolygons ? "has" : "does not have",
+            expectBoundaryTriangles ? "" : "not ");
+    exit(EXIT_FAILURE);
+  }
+
+  int numCells;
+  vtkFile >> numCells;
   int totalIndexCount;
   vtkFile >> totalIndexCount;
-  assert(keyword == "LINES");
 
-  geom.edges.reserve(geom.numEdges);
+  if (!hasPolygons) {
+    geom.numVtx = numPoints;
+    geom.vtx_x = all_vertices_x;
+    geom.vtx_y = all_vertices_y;
+    geom.verts.reserve(geom.numVtx);
+    for (int i = 0; i < geom.numVtx; i++) {
+      geom.verts.push_back(i);
+    }
 
-  // edge indices
-  for (int i = 0; i < geom.numEdges; i++) {
-    geom.edges.push_back(readEdgeVtk(vtkFile, debug));
-    if (debug)
-      std::cout << "edge " << geom.edges[i][0] << ", " << geom.edges[i][1]
-                << std::endl;
+    geom.numEdges = numCells;
+    geom.edges.reserve(geom.numEdges);
+
+    // edge indices
+    for (int i = 0; i < geom.numEdges; i++) {
+      geom.edges.push_back(readEdgeVtk(vtkFile, debug));
+      if (debug)
+        std::cout << "edge " << geom.edges[i][0] << ", " << geom.edges[i][1]
+                  << std::endl;
+    }
+  } else {
+    geom.all_vertices_x = all_vertices_x;
+    geom.all_vertices_y = all_vertices_y;
+    geom.triangles.reserve(numCells);
+    for (int i = 0; i < numCells; i++) {
+      geom.triangles.push_back(readTriangleVtk(vtkFile, debug));
+    }
   }
 
-  // Optionally read vertex IDs from POINT_DATA / SCALARS section
+  // Read vertex IDs from POINT_DATA / SCALARS section
+  // For LINES input this is optional application-vertex-id data.
+  // For POLYGONS input this is required: it gives the 0-based position of
+  // each boundary vertex in the CW/CCW traversal around the boundary, with
+  // -1 marking interior (non-boundary) points.
   std::string nextKeyword;
-  if (vtkFile >> nextKeyword && nextKeyword == "POINT_DATA") {
+  const auto havePointData = (vtkFile >> nextKeyword) && nextKeyword == "POINT_DATA";
+  assert(!hasPolygons || havePointData);
+  if (havePointData) {
     int numPointData;
     vtkFile >> numPointData;
-    assert(numPointData == geom.numVtx);
+    assert(numPointData == numPoints);
     std::string scalarsKeyword, fieldName, dataType, dataSize;
     vtkFile >> scalarsKeyword >> fieldName >> dataType >> dataSize;
     assert(scalarsKeyword == "SCALARS");
     std::string lookupKeyword, lookupName;
     vtkFile >> lookupKeyword >> lookupName;
     assert(lookupKeyword == "LOOKUP_TABLE");
-    for (int i = 0; i < geom.numVtx; i++) {
-      vtkFile >> geom.vtxIds[i];
+    std::vector<int> pointData(numPoints);
+    for (int i = 0; i < numPoints; i++) {
+      vtkFile >> pointData[i];
       if (debug)
-        std::cout << "vtx " << i << " id " << geom.verts[i] << std::endl;
+        std::cout << "vtx " << i << " id " << pointData[i] << std::endl;
+    }
+    if (hasPolygons) {
+      geom.boundaryOrder = pointData;
+    } else {
+      geom.vtxIds = pointData;
+    }
+  }
+
+  if (hasPolygons) {
+    // build the boundary contour from vertex order values (>=0), connecting
+    // consecutive order positions and wrapping around to close the loop
+    const auto& boundaryOrder = geom.boundaryOrder;
+    int numBoundaryPts = 0;
+    for (int i = 0; i < numPoints; i++) {
+      if (boundaryOrder[i] >= 0) {
+        numBoundaryPts++;
+      }
+    }
+    assert(numBoundaryPts > 0);
+
+    geom.numVtx = numBoundaryPts;
+    geom.vtx_x.resize(numBoundaryPts);
+    geom.vtx_y.resize(numBoundaryPts);
+    geom.verts.reserve(numBoundaryPts);
+    for (int i = 0; i < numBoundaryPts; i++) {
+      geom.verts.push_back(i);
+    }
+    for (int i = 0; i < numPoints; i++) {
+      const auto order = boundaryOrder[i];
+      if (order >= 0) {
+        assert(order < numBoundaryPts);
+        geom.vtx_x[order] = all_vertices_x[i];
+        geom.vtx_y[order] = all_vertices_y[i];
+      }
+    }
+
+    geom.numEdges = numBoundaryPts;
+    geom.edges.reserve(geom.numEdges);
+    for (int i = 0; i < numBoundaryPts; i++) {
+      const auto vtxA = i;
+      const auto vtxB = (i + 1) % numBoundaryPts;
+      geom.edges.push_back({vtxA, vtxB});
+      if (debug)
+        std::cout << "edge " << vtxA << ", " << vtxB << std::endl;
     }
   }
 

@@ -34,8 +34,19 @@ struct GeomInfo {
   std::vector<int> vtxIds; //application indexing for vertices, used to map data
                            //back to the application
   std::vector<int> verts; //indexing used by the edges vector
+  using Triangle = std::array<int,3>;
   std::vector<std::array<int, 2>> edges;
+  std::vector<Triangle> triangles;
+  std::vector<double> all_vertices_x; //all mesh points (boundary+interior),
+  std::vector<double> all_vertices_y; //in the file's original order; triangles
+                                       //index into these arrays
+  std::vector<int> boundaryOrder; //0-based position of each all_vertices
+                                   //point in the CW/CCW boundary traversal,
+                                   //-1 for interior (non-boundary) points
   static const int firstContourPt = 0; //FIXME - remove this
+  bool hasBoundaryTriangles() const {
+    return !triangles.empty();
+  }
   void addVtx(int id, double x, double y) {
     numVtx++;
     verts.push_back(id);
@@ -91,7 +102,7 @@ GeomInfo readOmegahGeom(Omega_h::Library& lib, std::string fname, bool debug = f
 // M. Shimrat, "Algorithm 112: Position of point relative to polygon,"
 // Communications of the ACM, 5(8):434, 1962.
 bool isPointInContour(const GeomInfo& contour, double testx, double testy);
-ModelFeatures readVtkGeom(std::string fname, bool debug = false);
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles = false, bool debug = false);
 ModelFeatures readJigGeom(std::string fname, bool debug = false);
 
 double getLengthSquared(double ax, double ay, double bx, double by);
