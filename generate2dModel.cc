@@ -311,6 +311,7 @@ int main(int argc, char **argv) {
     PointClassification ptClassInner(features.inner.numVtx);
     PointClassification ptClassOuter(features.outer.numVtx);
     createEdges(mdlTopo, features.outer, ptClassOuter, splinesOuter, isPointOnCurveOuter, isMdlVtxOuter, debug);
+    const auto numOuterEdges = (int)mdlTopo.edges.size();
     createEdges(mdlTopo, features.inner, ptClassInner, splinesInner, isPointOnCurveInner, isMdlVtxInner, debug);
 
     const auto paraCoordsOuter = setParametricCoords(features.outer, ptClassOuter, splinesOuter);
@@ -330,7 +331,7 @@ int main(int argc, char **argv) {
 
     auto planeBounds = getBoundingPlane(features.outer);
     const bool hasSingleContour = (numContours == 1);
-    createFaces(mdlTopo, planeBounds, hasSingleContour, debug);
+    createFaces(mdlTopo, planeBounds, hasSingleContour, numOuterEdges, debug);
 
     printModelInfo(mdlTopo.model);
 
