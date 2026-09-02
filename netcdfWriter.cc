@@ -23,10 +23,13 @@
   } \
 }
 
-int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName, bool convertKmToMeters) {
+int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
+                          bool convertKmToMeters,
+                          const BoundaryPolygons& boundaryPolygons) {
   const double coordScaling = (convertKmToMeters) ? 1000.0 : 1.0;
   // Get mesh dimensions
-  const int numDualVertices = M_numFaces(mesh);
+  const int numExtraDualVertices = boundaryPolygons.cellPositions.size();
+  const int numDualVertices = M_numFaces(mesh) + numExtraDualVertices;
   const int numDualCells = M_numVertices(mesh);
   const int dualVertexDegree = 3;
 
@@ -82,7 +85,11 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName, 
   std::vector<int> geomModelIdDualCell(numDualCells);
   std::vector<int> geomModelDimDualCell(numDualCells);
 
-  // Iterate over vertices and renumber them
+  // Iterate over vertices and renumber them. Also record each vertex's
+  // EN_id (the all_vertices index it was tagged with in
+  // specifyBoundaryTriangleMesh, for boundary-triangle-mesh vertices) so
+  // boundaryPolygons entries can be resolved to output cell indices below.
+  std::map<int, int> cellIdxByEnId;
   VIter vertices = M_vertexIter(mesh);
   pVertex vertex;
   int vertexIdx = 0;
@@ -98,6 +105,8 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName, 
     pGEntity gent = EN_whatIn((pEntity)vertex);
     geomModelIdDualCell[vertexIdx] = GEN_tag(gent);
     geomModelDimDualCell[vertexIdx] = GEN_type(gent);
+
+    cellIdxByEnId[EN_id((pEntity)vertex)] = vertexIdx;
 
     vertexIdx++;
   }
@@ -160,6 +169,52 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName, 
     cellIdx++;
   }
   FIter_delete(faces);
+
+  // Append synthetic polygonal-vertex entries for boundary cells whose
+  // polygons are not closed by the Simmetrix triangle mesh alone.
+  std::cerr << "DEBUG writeMeshSimToNetCDF: numExtraDualVertices="
+            << numExtraDualVertices << " cellIdxByEnId.size()="
+            << cellIdxByEnId.size() << "\n";
+  int debugAllNegCount = 0;
+  int debugMissingEnIdCount = 0;
+  for (int i = 0; i < numExtraDualVertices; i++) {
+    xDualVertex[cellIdx] = boundaryPolygons.vtx_x[i] * coordScaling;
+    yDualVertex[cellIdx] = boundaryPolygons.vtx_y[i] * coordScaling;
+    zDualVertex[cellIdx] = 0.0;
+    // Not classified against any model entity; use the containing face's
+    // classification convention (dim=2) with id 0, consistent with an
+    // interior polygonal vertex that has no more specific classification.
+    geomModelIdDualVertex[cellIdx] = 0;
+    geomModelDimDualVertex[cellIdx] = 2;
+
+    const auto& allIdxTriple = boundaryPolygons.cellPositions[i];
+    bool anyResolved = false;
+    for (int k = 0; k < dualVertexDegree; k++) {
+      const auto allIdx = allIdxTriple[k];
+      int outCellIdx1Based = 0; // 0 = no cell, matches MPAS convention
+      if (allIdx >= 0) {
+        auto it = cellIdxByEnId.find(allIdx);
+        if (it == cellIdxByEnId.end()) {
+          debugMissingEnIdCount++;
+          if (debugMissingEnIdCount <= 10) {
+            std::cerr << "DEBUG entry " << i << " allIdx " << allIdx
+                      << " not found in cellIdxByEnId\n";
+          }
+        } else {
+          outCellIdx1Based = it->second + 1;
+          anyResolved = true;
+        }
+      }
+      dualCellsOnDualVertex[cellIdx * dualVertexDegree + k] = outCellIdx1Based;
+    }
+    if (!anyResolved) {
+      debugAllNegCount++;
+    }
+    cellIdx++;
+  }
+  std::cerr << "DEBUG writeMeshSimToNetCDF: entries with zero resolved "
+               "cells=" << debugAllNegCount << " missingEnIdCount="
+            << debugMissingEnIdCount << "\n";
 
   // Write dual vertex data
   NC_CHECK(nc_put_var_double(ncid, xDualVertexVarID, xDualVertex.data()));

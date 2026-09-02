@@ -2,7 +2,12 @@
 #define NETCDF_WRITER_H
 
 #include "MeshSim.h"
+#include "modelGen2d.h"
 #include <string>
-int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName, bool convertKmToMeters);
+#include <vector>
+
+int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
+                          bool convertKmToMeters,
+                          const BoundaryPolygons& boundaryPolygons = BoundaryPolygons());
 
 #endif
