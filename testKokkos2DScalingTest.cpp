@@ -208,6 +208,7 @@ int main(int argc, char *argv[]) {
     // Calling batch 1st derivative function
     timer.reset();
     Kokkos::View<double *[2], MemSpace> res = kokkosBSP.eval1stDeriv(kokkosBSPCSR);
+    Kokkos::fence();
     double kokkos1stDerivTime = timer.seconds();
     auto resMirror =
         Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
@@ -252,6 +253,7 @@ int main(int argc, char *argv[]) {
     res = Kokkos::View<double * [2], MemSpace>();
     timer.reset();
     res = kokkosBSP.eval2ndDeriv(kokkosBSPCSR);
+    Kokkos::fence();
     double kokkos2ndDerivTime = timer.seconds();
     Kokkos::deep_copy(resMirror, res);
     // Compare serial and kokkos result
