@@ -287,6 +287,7 @@ int main(int argc, char *argv[]) {
     // Outputting the metrics
     std::cout << "Scaling test mode: " << mode << std::endl;
     std::cout << "number of splines: " << numSplines << std::endl;
+    std::cout << "total number of initial points: " << numpts << std::endl;
     std::cout << "number of para coords: " << paraCoords << std::endl;
     std::cout << "-------- Duration Measured --------" << std::endl;
     std::cout << "Large scale data generation time: " << dataGenTime
