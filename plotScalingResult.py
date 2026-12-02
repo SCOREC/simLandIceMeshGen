@@ -16,12 +16,12 @@ with open('scalingTestResult.csv', mode = 'r') as infile:
   for row in csvFile:
     if row['mode'] == 'uniform':
       ux.append(int(row['numSplines']))
-      uy1.append(float(row['paraCoords'])*int(row['numSplines'])/float(row['1stDerivDuration']))
-      uy2.append(float(row['paraCoords'])*int(row['numSplines'])/float(row['2ndDerivDuration']))
+      uy1.append(int(row['paraCoords'])*int(row['numSplines'])/float(row['1stDerivDuration']))
+      uy2.append(int(row['paraCoords'])*int(row['numSplines'])/float(row['2ndDerivDuration']))
     else:
       gx.append(int(row['numSplines']))
-      gy1.append(float(row['paraCoords'])*int(row['numSplines'])/float(row['1stDerivDuration']))
-      gy2.append(float(row['paraCoords'])*int(row['numSplines'])/float(row['2ndDerivDuration']))
+      gy1.append(int(row['paraCoords'])*int(row['numSplines'])/float(row['1stDerivDuration']))
+      gy2.append(int(row['paraCoords'])*int(row['numSplines'])/float(row['2ndDerivDuration']))
 
 #Plotting 1st deriv result uniform
 fig, ax = plt.subplots()
