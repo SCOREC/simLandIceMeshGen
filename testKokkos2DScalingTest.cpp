@@ -131,7 +131,7 @@ int main(int argc, char *argv[]) {
           subPtsY[j - start] = ptsY[j];
         }
         start += gaussianSplineSize[i];
-        if (ptsPerSpline == 2) {
+        if (gaussianSplineSize[i] == 2) {
           allSerial[i] =
               SplineInterp::attach_piecewise_linear_curve(subPtsX, subPtsY);
         } else {
