@@ -83,11 +83,6 @@ int main(int argc, char *argv[]) {
       // Since it is not Gaussian mode, deallocate the gaussianSplines view
       gaussianSplines = Kokkos::View<int *, MemSpace>();
     }
-    /*
-    Kokkos::View<double *[2], MemSpace> pts("PointsOnCircle", numpts);
-
-    pts = makeCircle(1000.0, 2000.0, 5000000.0, numpts);
-    */
     Kokkos::View<double*[2], MemSpace> pts = makeCircle(1000.0, 2000.0, 5000000.0, numpts);
     double dataGenTime = timer.seconds();
 
