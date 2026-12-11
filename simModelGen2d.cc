@@ -71,11 +71,12 @@ void printModelInfo(pGModel model) {
     << std::endl;
 }
 
-void setClassification(GeomInfo& geom, PointClassification& ptClass, const int firstPt, const int numPts, pGVertex startingMdlVtx, pGVertex endMdlVtx, pGEdge edge, const int splineIdx) {
+void setClassification(GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, const int firstPt, const int numPts, pGVertex startingMdlVtx, pGVertex endMdlVtx, pGEdge edge, const int splineIdx) {
   const auto vtxDim = 0;
   ptClass.id.at(firstPt) = GEN_tag(startingMdlVtx);
   ptClass.dim.at(firstPt) = vtxDim;
   ptClass.splineIdx.at(firstPt) = splineIdx;
+  bndClass.handle.at(firstPt) = startingMdlVtx;
 
   auto ptIdx = geom.getNextPtIdx(firstPt); //handle wrap around in indexing
   if(numPts > 2) {
@@ -86,6 +87,7 @@ void setClassification(GeomInfo& geom, PointClassification& ptClass, const int f
       ptClass.id.at(ptIdx) = edgeTag;
       ptClass.dim.at(ptIdx) = edgeDim;
       ptClass.splineIdx.at(ptIdx) = splineIdx;
+      bndClass.handle.at(ptIdx) = edge;
       ptIdx = geom.getNextPtIdx(ptIdx);
       ptCount++;
     }
@@ -94,9 +96,19 @@ void setClassification(GeomInfo& geom, PointClassification& ptClass, const int f
   ptClass.id.at(ptIdx) = GEN_tag(endMdlVtx);
   ptClass.dim.at(ptIdx) = vtxDim;
   ptClass.splineIdx.at(ptIdx) = splineIdx;
+  bndClass.handle.at(ptIdx) = endMdlVtx;
+
+  //record which model edge spans each segment [firstPt..ptIdx]
+  //this handles recording the edge formed by two adjacent points
+  //that are model vertices
+  auto segPtIdx = firstPt;
+  for (int segCount = 0; segCount < numPts-1; segCount++) {
+    bndClass.nextSegmentEdge.at(segPtIdx) = edge;
+    segPtIdx = geom.getNextPtIdx(segPtIdx);
+  }
 }
 
-void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug) {
+void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug) {
   if(geom.numVtx <= 0) { //no contour
     return;
   }
@@ -149,7 +161,7 @@ void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClas
     }
 
     auto edge = fitCurveToContourSimInterp(isLinearSpline, mdlTopo.region, startingMdlVtx, endMdlVtx, pts, debug);
-    setClassification(geom, ptClass, startingCurvePtIdx, ptsOnCurve.size(), startingMdlVtx, endMdlVtx, edge, splines.size());
+    setClassification(geom, ptClass, bndClass, startingCurvePtIdx, ptsOnCurve.size(), startingMdlVtx, endMdlVtx, edge, splines.size());
     if(isLinearSpline) {
       splines.addSpline(SplineInterp::attach_piecewise_linear_curve(pts));
     } else {
@@ -313,7 +325,7 @@ void createFace(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool debug) {
   assert(GF_area(mdlTopo.faces.at(0), 0.2) > 0);
 }
 
-void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleContour, bool debug) {
+void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleContour, int numOuterEdges, bool debug) {
   // Now add the faces
   double corner[3], xPt[3], yPt[3]; // the points defining the surface of the face
 
@@ -341,22 +353,22 @@ void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleCon
     // Create the face between the bounding rectangle and the grounding line
     // (water)
     // **************
-    // the first four edges define the outer bounding rectangle
-    for (int i = 0; i < 4; i++) {
+    // the first numOuterEdges edges define the outer contour
+    for (int i = 0; i < numOuterEdges; i++) {
       mdlTopo.faceDirs.push_back(faceDirectionFwd); // clockwise
       mdlTopo.faceEdges.push_back(mdlTopo.edges.at(i));
     }
     // the remaining edges define the grounding line
     // TODO generalize loop creation
     int j = mdlTopo.edges.size() - 1;
-    for (int i = 4; i < mdlTopo.edges.size(); i++) {
+    for (int i = numOuterEdges; i < mdlTopo.edges.size(); i++) {
       mdlTopo.faceDirs.push_back(faceDirectionRev); // counter clockwise
       // all edges are input in counter clockwise order,
       // reverse the order so the face is on the left (simmetrix requirement)
       mdlTopo.faceEdges.push_back(mdlTopo.edges.at(j--));
     }
     int numLoopsOuterFace = 2;
-    int loopFirstEdgeIdx[2] = {0, 4};
+    int loopFirstEdgeIdx[2] = {0, numOuterEdges};
     planarSurface = SSurface_createPlane(corner, xPt, yPt);
     mdlTopo.faces.push_back(GR_createFace(mdlTopo.region, mdlTopo.edges.size(),
           mdlTopo.faceEdges.data(),
@@ -375,10 +387,10 @@ void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleCon
     // Create the 'ice' face bounded by the grounding line
     // **************
     planarSurface = SSurface_createPlane(corner, xPt, yPt);
-    const int numEdgesInnerFace = mdlTopo.edges.size() - 4;
+    const int numEdgesInnerFace = mdlTopo.edges.size() - numOuterEdges;
     const int numLoopsInnerFace = 1;
     int loopFirstEdgeInnerIdx[1] = {0};
-    int k = 4;
+    int k = numOuterEdges;
     for (int i = 0; i < numEdgesInnerFace; i++) {
       mdlTopo.faceDirs.push_back(faceDirectionFwd); // clockwise
       mdlTopo.faceEdges.push_back(mdlTopo.edges.at(k++));
@@ -416,8 +428,217 @@ void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleCon
   }
 }
 
-pMesh createMesh(ModelTopo mdlTopo, std::string& meshFileName, pProgress progress, bool debug) {
+void specifyBoundaryTriangleMesh(pMesh mesh, GeomInfo& outerGeom, BoundaryClassification& bndClassOuter, pGFace outerFace, bool debug) {
+  const auto numAllVtx = (int)outerGeom.all_vertices_x.size();
+
+  //map from boundary traversal order to all_vertices
+  std::vector<int> boundaryPosToAllIdx(outerGeom.numVtx, -1);
+  for (int i = 0; i < numAllVtx; i++) {
+    const auto pos = outerGeom.boundaryOrder.at(i);
+    if (pos >= 0) {
+      boundaryPosToAllIdx.at(pos) = i;
+    }
+  }
+  for (int k = 0; k < outerGeom.numVtx; k++) {
+    if (boundaryPosToAllIdx.at(k) < 0) {
+      std::cerr << "ERROR: boundary traversal position " << k
+                 << " has no corresponding all_vertices point (boundaryOrder "
+                    "is missing an entry)... exiting\n";
+      exit(EXIT_FAILURE);
+    }
+  }
+
+  //specify a mesh vertex for every point (boundary and interior), tagged by
+  //its all_vertices index so triangles can reference vertices by that same
+  //index when specifying mesh faces below.
+  for (int i = 0; i < numAllVtx; i++) {
+    double xyz[3] = {outerGeom.all_vertices_x[i], outerGeom.all_vertices_y[i], 0};
+    const auto pos = outerGeom.boundaryOrder.at(i);
+    pGEntity ent = (pos >= 0) ? bndClassOuter.handle.at(pos) : (pGEntity)outerFace;
+    if (ent == nullptr) {
+      std::cerr << "ERROR: all_vertices point " << i << " (boundary position "
+                 << pos << ") has no model entity to classify against... "
+                    "exiting\n";
+      exit(EXIT_FAILURE);
+    }
+    if (debug && pos >= 0 && GEN_type(ent) == Gedge) {
+      double closest[3], param;
+      GE_closestPoint((pGEdge)ent, xyz, closest, &param);
+      const auto dx = xyz[0]-closest[0], dy = xyz[1]-closest[1];
+      const auto dist = std::sqrt(dx*dx+dy*dy);
+      const auto tol = GEN_tolerance(ent);
+      if (dist > tol) {
+        std::cerr << "WARNING: all_vertices point " << i
+                   << " (boundary position " << pos << ") is " << dist
+                   << " from its classified model edge, tolerance is "
+                   << tol << "\n";
+      }
+    }
+    MS_specifyVertex(mesh, xyz, NULL, ent, i);
+  }
+
+  //create a mesh edge for every boundary segment for explicit 
+  //classification on the model edges
+  for (int k = 0; k < outerGeom.numVtx; k++) {
+    const auto kNext = (k + 1) % outerGeom.numVtx;
+    pGEdge edgeEnt = bndClassOuter.nextSegmentEdge.at(k);
+    if (edgeEnt == nullptr) {
+      std::cerr << "ERROR: boundary segment " << k << "->" << kNext
+                 << " has no model edge to classify against... exiting\n";
+      exit(EXIT_FAILURE);
+    }
+    int vertTags[2] = {boundaryPosToAllIdx.at(k), boundaryPosToAllIdx.at(kNext)};
+    MS_specifyEdge(mesh, vertTags, edgeEnt, -1);
+  }
+
+  //specify a mesh face for every input triangle. A null return means the
+  //triangle was not specified at all, so the preserved region is already
+  //incomplete and the mesher would fill the gap with its own faces.
+  int triIdx = 0;
+  for (auto& tri : outerGeom.triangles) {
+    for (int v : tri) {
+      if (v < 0 || v >= numAllVtx) {
+        std::cerr << "ERROR: triangle references out-of-range vertex index "
+                   << v << " (numAllVtx=" << numAllVtx << ")... exiting\n";
+        exit(EXIT_FAILURE);
+      }
+    }
+    int vertTags[3] = {tri[0], tri[1], tri[2]};
+    pFace f = MS_specifyFace(mesh, 3, vertTags, outerFace, -1);
+    if (!f) {
+      std::cerr << "ERROR: MS_specifyFace returned null for triangle "
+                << triIdx << " with corners";
+      double cx = 0, cy = 0;
+      for (int v : tri) {
+        const auto x = outerGeom.all_vertices_x.at(v);
+        const auto y = outerGeom.all_vertices_y.at(v);
+        std::cerr << " (" << x << ", " << y << ")";
+        cx += x / 3;
+        cy += y / 3;
+      }
+      std::cerr << " centroid (" << cx << ", " << cy << ")... exiting\n";
+      exit(EXIT_FAILURE);
+    }
+    triIdx++;
+  }
+
+  if (debug) {
+    std::cerr << "specified " << numAllVtx << " boundary-triangle mesh "
+                 "vertices and " << outerGeom.triangles.size() << " mesh faces\n";
+  }
+}
+
+/**
+ * \brief put every mesh vertex into one contiguous id space
+ *
+ * specifyBoundaryTriangleMesh tags each *specified* vertex with its
+ * all_vertices index via MS_specifyVertex(..., i), so EN_id on those
+ * vertices is already the input cell index. The surface mesher then adds
+ * interior vertices of its own. Those ids are unique per mesh dimension,
+ * but they are not in the all_vertices space and may overlap
+ * [0, numAllVtx).
+ *
+ * netcdfWriter.cc writes cellsOnVertex straight from EN_id, so unless both
+ * groups share one space a triangle corner that refers to a mesher-created
+ * vertex is indistinguishable from one that refers to an input cell. This
+ * renumbers the mesher-created vertices from numAllVtx upward and leaves
+ * the specified ones untouched, establishing:
+ *
+ *   EN_id <  numAllVtx  ->  input cell of that all_vertices index
+ *   EN_id >= numAllVtx  ->  vertex created by the mesher
+ *
+ * The specified vertices cannot be identified by their id here -- that is
+ * the property being repaired -- so they are found by position, which is
+ * reliable because MS_specifyVertex places them exactly and the mesher
+ * does not move them. A specified point that fails to match is reported,
+ * not silently renumbered, since that would mean the mesher moved or
+ * dropped it (the first failure mode stage 3 is written to catch).
+ *
+ * \param mesh (in/out) the meshed pMesh, renumbered in place
+ * \param outerGeom (in) supplies all_vertices, the specified index space
+ * \param debug (in) true to report the specified/created split
+ */
+void numberUnspecifiedVertices(pMesh mesh, GeomInfo& outerGeom, bool debug) {
+  const int numAllVtx = (int)outerGeom.all_vertices_x.size();
+
+  //bucket the specified points by rounded position for exact lookup
+  auto key = [](double x, double y) {
+    return std::make_pair(std::llround(x * 1e6), std::llround(y * 1e6));
+  };
+  std::map<std::pair<long long, long long>, int> idxByPos;
+  for (int i = 0; i < numAllVtx; i++) {
+    idxByPos[key(outerGeom.all_vertices_x.at(i),
+                 outerGeom.all_vertices_y.at(i))] = i;
+  }
+
+  //assign the mesher-created vertices ids past the specified range. EN_setID
+  //is deferred until every vertex has been classified so that an id written
+  //here is never mistaken for a specified one by a later iteration.
+  std::vector<std::pair<pVertex,int>> assignment;
+  int nextId = numAllVtx;
+  int numSpecified = 0;
+  VIter vertices = M_vertexIter(mesh);
+  pVertex vertex;
+  while ((vertex = VIter_next(vertices))) {
+    double xyz[3];
+    V_coord(vertex, xyz);
+    auto it = idxByPos.find(key(xyz[0], xyz[1]));
+    if (it != idxByPos.end()) {
+      assignment.push_back({vertex, it->second});
+      numSpecified++;
+    } else {
+      assignment.push_back({vertex, nextId++});
+    }
+  }
+  VIter_delete(vertices);
+
+  for (auto& [vtx, id] : assignment) {
+    EN_setID((pEntity)vtx, id);
+  }
+
+  if (numSpecified != numAllVtx) {
+    std::cerr << "WARNING: " << numAllVtx << " vertices were specified but "
+              << numSpecified << " were found in the meshed output; "
+              << (numAllVtx - numSpecified)
+              << " were moved or removed by the mesher\n";
+  }
+  if (debug) {
+    std::cerr << "numbered " << numSpecified << " specified and "
+              << (nextId - numAllVtx) << " mesher-created mesh vertices\n";
+  }
+}
+
+/**
+ * \brief number every mesh vertex by its iteration position
+ *
+ * Used when no vertices were specified, so there is no caller-supplied
+ * index space to honour. writeMeshSimToNetCDF indexes both cellsOnVertex
+ * and xCell/yCell by EN_id, which requires a contiguous
+ * 0..M_numVertices-1 range.
+ *
+ * \param mesh (in/out) the meshed pMesh, renumbered in place
+ * \param debug (in) true to report the number of vertices numbered
+ */
+void numberVerticesByIterationOrder(pMesh mesh, bool debug) {
+  int nextId = 0;
+  VIter vertices = M_vertexIter(mesh);
+  pVertex vertex;
+  while ((vertex = VIter_next(vertices))) {
+    EN_setID((pEntity)vertex, nextId++);
+  }
+  VIter_delete(vertices);
+
+  if (debug) {
+    std::cerr << "numbered " << nextId
+              << " mesh vertices by iteration order\n";
+  }
+}
+
+pMesh createMesh(ModelTopo mdlTopo, GeomInfo& outerGeom, BoundaryClassification& bndClassOuter, pGFace outerFace, std::string& meshFileName, pProgress progress, bool debug) {
   pMesh mesh = M_new(0, mdlTopo.model);
+  if (outerGeom.hasBoundaryTriangles()) {
+    specifyBoundaryTriangleMesh(mesh, outerGeom, bndClassOuter, outerFace, debug);
+  }
   pACase meshCase = MS_newMeshCase(mdlTopo.model);
 
   pModelItem domain = GM_domain(mdlTopo.model);
@@ -437,7 +658,15 @@ pMesh createMesh(ModelTopo mdlTopo, std::string& meshFileName, pProgress progres
   std::cout << "Number of mesh faces in surface: " << M_numFaces(mesh)
     << std::endl;
 
-  M_write(mesh, meshFileName.c_str(), 0, progress);
+  //whether the specified faces survived meshing is checked on the written
+  //mesh by comparing corner sets, which does not depend on an id the mesh
+  //database is free to change (see EN_setID).
+  if (!outerGeom.hasBoundaryTriangles()) {
+    numberVerticesByIterationOrder(mesh, debug);
+  } else {
+    numberUnspecifiedVertices(mesh, outerGeom, debug);
+  }
+
   std::cout << "Number of mesh regions in volume: " << M_numRegions(mesh)
     << std::endl;
   MS_deleteMeshCase(meshCase);

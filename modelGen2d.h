@@ -25,15 +25,53 @@ struct PointClassification {
 };
 
 
-//FIXME - make this a class
-struct GeomInfo {
-  int numVtx;
-  int numEdges;
+// Explicit polygonal-vertex entries needed to close boundary cells'
+// polygons (MPAS cellsOnVertex rows) that Simmetrix's triangle mesh alone
+// will not reproduce -- e.g. a polygonal vertex with a missing (boundary)
+// cell, or one whose 3 owning cells don't form one of the preserved
+// boundary triangles. These are not part of the Simmetrix mesh
+// geometry/topology at all -- they are only carried through so
+// writeMeshSimToNetCDF can append them as extra polygonal-vertex entries
+// (xVertex/yVertex/cellsOnVertex) in the output NetCDF.
+struct BoundaryPolygons {
   std::vector<double> vtx_x;
   std::vector<double> vtx_y;
-  std::vector<int> verts;
+  // cellPositions[i] gives the all_vertices index (the same "all_vertices"
+  // index space GeomInfo::all_vertices_x/y and MS_specifyVertex's tag `i`
+  // use) of each of entry i's (up to 3) owning cells, or -1 where a cell
+  // is missing (boundary edge). Unlike boundary traversal position, this
+  // covers any real cell -- boundary-loop or interior -- since it is not
+  // reordered by GeomInfo::reverseContourPoints (which only reverses the
+  // boundary contour points, not all_vertices).
+  std::vector<std::array<int, 3>> cellPositions;
+  bool empty() const { return cellPositions.empty(); }
+};
+
+//FIXME - make this a class
+struct GeomInfo {
+  int numVtx = 0;
+  int numEdges = 0;
+  std::vector<double> vtx_x;
+  std::vector<double> vtx_y;
+  std::vector<int> vtxIds; //application indexing for vertices, used to map data
+                           //back to the application
+  std::vector<int> verts; //indexing used by the edges vector
+  using Triangle = std::array<int,3>;
   std::vector<std::array<int, 2>> edges;
+  std::vector<Triangle> triangles;
+  std::vector<double> all_vertices_x; //all mesh points (boundary+interior),
+  std::vector<double> all_vertices_y; //in the file's original order; triangles
+                                       //index into these arrays
+  std::vector<int> boundaryOrder; //0-based position of each all_vertices
+                                   //point in the CW/CCW boundary traversal,
+                                   //-1 for interior (non-boundary) points
+  BoundaryPolygons boundaryPolygons; //explicit polygons for boundary cells
+                                      //that Simmetrix's triangle fan alone
+                                      //cannot close; empty if not supplied
   static const int firstContourPt = 0; //FIXME - remove this
+  bool hasBoundaryTriangles() const {
+    return !triangles.empty();
+  }
   void addVtx(int id, double x, double y) {
     numVtx++;
     verts.push_back(id);
@@ -62,6 +100,18 @@ struct GeomInfo {
     std::reverse(vtx_x.begin()+firstContourPt, vtx_x.end());
     std::reverse(vtx_y.begin()+firstContourPt, vtx_y.end());
     edges.clear(); //indices become invalid
+    if (hasBoundaryTriangles()) {
+      assert(firstContourPt == 0); //related to FIXME above
+      //keep boundaryOrder consistent
+      for (auto& order : boundaryOrder) {
+        if (order >= 0) {
+          order = numVtx - 1 - order;
+        }
+      }
+      //boundaryPolygons.cellPositions reference all_vertices indices,
+      //which are not reordered above (only the boundary contour points
+      //vtx_x/vtx_y are), so no remapping is needed here.
+    }
   }
 };
 
@@ -69,6 +119,8 @@ struct ModelFeatures {
   GeomInfo inner;
   GeomInfo outer;
 };
+
+BoundaryPolygons readBoundaryPolygonsVtk(std::string fname, bool debug = false);
 
 struct PlaneBounds {
   double minX;
@@ -89,7 +141,7 @@ GeomInfo readOmegahGeom(Omega_h::Library& lib, std::string fname, bool debug = f
 // M. Shimrat, "Algorithm 112: Position of point relative to polygon,"
 // Communications of the ACM, 5(8):434, 1962.
 bool isPointInContour(const GeomInfo& contour, double testx, double testy);
-ModelFeatures readVtkGeom(std::string fname, bool debug = false);
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles = false, bool debug = false);
 ModelFeatures readJigGeom(std::string fname, bool debug = false);
 
 double getLengthSquared(double ax, double ay, double bx, double by);
@@ -103,8 +155,11 @@ GeomInfo cleanGeom(GeomInfo &dirty, double coincidentVtxToleranceSquared,
                       bool debug = false);
 void makeOrientationPositive(GeomInfo& geom, bool debug=false);
 
+//'debugPrefix' is prepended to the names of the files written when 'debug' is
+//set; pass a distinct prefix per contour so concurrent calls don't overwrite
+//each other's output
 std::tuple<std::vector<int>,std::vector<int>>
-discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol, double onCurveAngleTol, bool debug = false);
+discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol, double onCurveAngleTol, bool debug = false, std::string debugPrefix = "");
 
 class OnCurve {
   public:

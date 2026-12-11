@@ -30,6 +30,7 @@
 #include "modelGen2d.h"
 #include "Quadtree.h"
 #include <map>
+#include <set>
 #include <Omega_h_file.hpp>
 
 void PointClassification::writeToOsh(std::string filename) {
@@ -122,6 +123,18 @@ double crossProduct2d(const Vec2d& ab, const Vec2d& cd) {
 Vec2d getVector(GeomInfo& geom, int a, int b) {
   return {geom.vtx_x[b]-geom.vtx_x[a],
           geom.vtx_y[b]-geom.vtx_y[a]};
+}
+
+//Magnitude of the change in direction at point 'i', in degrees.  Zero is
+//straight ahead and 180 is a complete reversal.  Unlike the taxicab angle used
+//for topology discovery this is a true euclidean angle, so it is comparable
+//across contours with differing point spacing.
+double turnAngleDegrees(GeomInfo& geom, int i) {
+  const auto in = getVector(geom, geom.getPrevPtIdx(i), i);
+  const auto out = getVector(geom, i, geom.getNextPtIdx(i));
+  const double cross = crossProduct2d(in, out);
+  const double dot = in[0]*out[0] + in[1]*out[1];
+  return std::abs(std::atan2(cross, dot)) * (180/M_PI);
 }
 
 int getMinYPoint(GeomInfo& geom) {
@@ -234,6 +247,7 @@ ModelFeatures splitIntoInnerAndOuter(GeomInfo& geom) {
     geom.numEdges-=4;
     geom.vtx_x.resize(geom.numVtx);
     geom.vtx_y.resize(geom.numVtx);
+    geom.verts.resize(geom.numVtx);
     geom.edges.resize(geom.numEdges);
     return {geom, outer};
   }
@@ -291,7 +305,88 @@ std::array<int, 2> readEdgeVtk(std::ifstream &in, bool debug = true) {
   return edge;
 }
 
-ModelFeatures readVtkGeom(std::string fname, bool debug) {
+std::array<int, 3> readTriangleVtk(std::ifstream &in, bool debug = true) {
+  int numPoints;
+  in >> numPoints;
+  assert(numPoints == 3);
+
+  std::array<int, 3> tri;
+  in >> tri[0] >> tri[1] >> tri[2];
+
+  return tri;
+}
+
+// Reads the explicit polygonal-vertex entries written by compass'
+// writePolygonVerticesToVtk: a VTK POLYDATA file with POINTS (one per
+// entry) and a POINT_DATA/SCALARS "boundaryCellLocalIndices" (3
+// components per point) giving each entry's (up to 3) owning cells as
+// all_vertices indices, -1 where missing/not applicable.
+BoundaryPolygons readBoundaryPolygonsVtk(std::string fname, bool debug) {
+  std::ifstream vtkFile(fname);
+  if (!vtkFile.is_open()) {
+    fprintf(stderr, "failed to open VTK boundary polygons file %s\n",
+            fname.c_str());
+    exit(EXIT_FAILURE);
+  }
+
+  BoundaryPolygons bndPolys;
+
+  // Version
+  skipLine(vtkFile, debug);
+  // Title
+  skipLine(vtkFile, debug);
+  // Format of VTK
+  std::string format;
+  vtkFile >> format;
+  assert(format == "ASCII");
+  skipLine(vtkFile, debug);
+
+  // Dataset Type
+  std::string keyword, datasetType;
+  vtkFile >> keyword >> datasetType;
+  assert(keyword == "DATASET");
+  assert(datasetType == "POLYDATA");
+
+  // Read points
+  int numPoints;
+  std::string dataType;
+  vtkFile >> keyword >> numPoints >> dataType;
+  assert(keyword == "POINTS");
+
+  bndPolys.vtx_x.reserve(numPoints);
+  bndPolys.vtx_y.reserve(numPoints);
+  for (int i = 0; i < numPoints; i++) {
+    auto pt = readPointVtk(vtkFile, debug);
+    bndPolys.vtx_x.push_back(pt[0]);
+    bndPolys.vtx_y.push_back(pt[1]);
+  }
+
+  // Read POINT_DATA / SCALARS boundaryCellLocalIndices (3 components/point)
+  vtkFile >> keyword;
+  assert(keyword == "POINT_DATA");
+  int numPointData;
+  vtkFile >> numPointData;
+  assert(numPointData == numPoints);
+  std::string scalarsKeyword, fieldName, pdDataType, numComponents;
+  vtkFile >> scalarsKeyword >> fieldName >> pdDataType >> numComponents;
+  assert(scalarsKeyword == "SCALARS");
+  assert(fieldName == "boundaryCellLocalIndices");
+  assert(std::stoi(numComponents) == 3);
+  std::string lookupKeyword, lookupName;
+  vtkFile >> lookupKeyword >> lookupName;
+  assert(lookupKeyword == "LOOKUP_TABLE");
+
+  bndPolys.cellPositions.reserve(numPoints);
+  for (int i = 0; i < numPoints; i++) {
+    std::array<int, 3> triple;
+    vtkFile >> triple[0] >> triple[1] >> triple[2];
+    bndPolys.cellPositions.push_back(triple);
+  }
+
+  return bndPolys;
+}
+
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool debug) {
   std::ifstream vtkFile(fname);
   if (!vtkFile.is_open()) {
     fprintf(stderr, "failed to open VTK geom file %s\n", fname.c_str());
@@ -324,37 +419,133 @@ ModelFeatures readVtkGeom(std::string fname, bool debug) {
   std::string dataType;
   vtkFile >> keyword >> numPoints >> dataType;
   assert(keyword == "POINTS");
-  geom.numVtx = numPoints;
 
-  // DID not change
-  geom.vtx_x.reserve(geom.numVtx);
-  geom.vtx_y.reserve(geom.numVtx);
-  geom.verts.reserve(geom.numVtx);
+  std::vector<double> all_vertices_x, all_vertices_y;
+  all_vertices_x.reserve(numPoints);
+  all_vertices_y.reserve(numPoints);
 
   // point coordinates
-  for (int i = 0; i < geom.numVtx; i++) {
+  for (int i = 0; i < numPoints; i++) {
     auto pt = readPointVtk(vtkFile, debug);
-    geom.verts.push_back(i);
-    geom.vtx_x.push_back(pt[0]);
-    geom.vtx_y.push_back(pt[1]);
+    all_vertices_x.push_back(pt[0]);
+    all_vertices_y.push_back(pt[1]);
     if (debug)
-      std::cout << "pt " << geom.vtx_x[i] << ", " << geom.vtx_y[i] << std::endl;
+      std::cout << "pt " << all_vertices_x[i] << ", " << all_vertices_y[i] << std::endl;
   }
 
-  // Read lines
-  vtkFile >> keyword >> geom.numEdges;
+  // Read lines or polygons
+  vtkFile >> keyword;
+  assert(keyword == "LINES" || keyword == "POLYGONS");
+  const bool hasPolygons = (keyword == "POLYGONS");
+  if (hasPolygons != expectBoundaryTriangles) {
+    fprintf(stderr, "ERROR: VTK geom file %s %s a POLYGONS section but the "
+                     "'boundary-triangles' contour flag was %sset\n",
+            fname.c_str(), hasPolygons ? "has" : "does not have",
+            expectBoundaryTriangles ? "" : "not ");
+    exit(EXIT_FAILURE);
+  }
+
+  int numCells;
+  vtkFile >> numCells;
   int totalIndexCount;
   vtkFile >> totalIndexCount;
-  assert(keyword == "LINES");
 
-  geom.edges.reserve(geom.numEdges);
+  if (!hasPolygons) {
+    geom.numVtx = numPoints;
+    geom.vtx_x = all_vertices_x;
+    geom.vtx_y = all_vertices_y;
+    geom.verts.reserve(geom.numVtx);
+    for (int i = 0; i < geom.numVtx; i++) {
+      geom.verts.push_back(i);
+    }
 
-  // edge indices
-  for (int i = 0; i < geom.numEdges; i++) {
-    geom.edges.push_back(readEdgeVtk(vtkFile, debug));
-    if (debug)
-      std::cout << "edge " << geom.edges[i][0] << ", " << geom.edges[i][1]
-                << std::endl;
+    geom.numEdges = numCells;
+    geom.edges.reserve(geom.numEdges);
+
+    // edge indices
+    for (int i = 0; i < geom.numEdges; i++) {
+      geom.edges.push_back(readEdgeVtk(vtkFile, debug));
+      if (debug)
+        std::cout << "edge " << geom.edges[i][0] << ", " << geom.edges[i][1]
+                  << std::endl;
+    }
+  } else {
+    geom.all_vertices_x = all_vertices_x;
+    geom.all_vertices_y = all_vertices_y;
+    geom.triangles.reserve(numCells);
+    for (int i = 0; i < numCells; i++) {
+      geom.triangles.push_back(readTriangleVtk(vtkFile, debug));
+    }
+  }
+
+  // Read vertex IDs from POINT_DATA / SCALARS section
+  // For LINES input this is optional application-vertex-id data.
+  // For POLYGONS input this is required: it gives the 0-based position of
+  // each boundary vertex in the CW/CCW traversal around the boundary, with
+  // -1 marking interior (non-boundary) points.
+  std::string nextKeyword;
+  const auto havePointData = (vtkFile >> nextKeyword) && nextKeyword == "POINT_DATA";
+  assert(!hasPolygons || havePointData);
+  if (havePointData) {
+    int numPointData;
+    vtkFile >> numPointData;
+    assert(numPointData == numPoints);
+    std::string scalarsKeyword, fieldName, dataType, dataSize;
+    vtkFile >> scalarsKeyword >> fieldName >> dataType >> dataSize;
+    assert(scalarsKeyword == "SCALARS");
+    std::string lookupKeyword, lookupName;
+    vtkFile >> lookupKeyword >> lookupName;
+    assert(lookupKeyword == "LOOKUP_TABLE");
+    std::vector<int> pointData(numPoints);
+    for (int i = 0; i < numPoints; i++) {
+      vtkFile >> pointData[i];
+      if (debug)
+        std::cout << "vtx " << i << " id " << pointData[i] << std::endl;
+    }
+    if (hasPolygons) {
+      geom.boundaryOrder = pointData;
+    } else {
+      geom.vtxIds = pointData;
+    }
+  }
+
+  if (hasPolygons) {
+    // build the boundary contour from vertex order values (>=0), connecting
+    // consecutive order positions and wrapping around to close the loop
+    const auto& boundaryOrder = geom.boundaryOrder;
+    int numBoundaryPts = 0;
+    for (int i = 0; i < numPoints; i++) {
+      if (boundaryOrder[i] >= 0) {
+        numBoundaryPts++;
+      }
+    }
+    assert(numBoundaryPts > 0);
+
+    geom.numVtx = numBoundaryPts;
+    geom.vtx_x.resize(numBoundaryPts);
+    geom.vtx_y.resize(numBoundaryPts);
+    geom.verts.reserve(numBoundaryPts);
+    for (int i = 0; i < numBoundaryPts; i++) {
+      geom.verts.push_back(i);
+    }
+    for (int i = 0; i < numPoints; i++) {
+      const auto order = boundaryOrder[i];
+      if (order >= 0) {
+        assert(order < numBoundaryPts);
+        geom.vtx_x[order] = all_vertices_x[i];
+        geom.vtx_y[order] = all_vertices_y[i];
+      }
+    }
+
+    geom.numEdges = numBoundaryPts;
+    geom.edges.reserve(geom.numEdges);
+    for (int i = 0; i < numBoundaryPts; i++) {
+      const auto vtxA = i;
+      const auto vtxB = (i + 1) % numBoundaryPts;
+      geom.edges.push_back({vtxA, vtxB});
+      if (debug)
+        std::cout << "edge " << vtxA << ", " << vtxB << std::endl;
+    }
   }
 
   auto features = splitIntoInnerAndOuter(geom);
@@ -463,6 +654,11 @@ bool checkVertexUse(GeomInfo &geom, bool debug = false) {
 void convertMetersToKm(GeomInfo &geom) {
   std::transform(geom.vtx_x.cbegin(), geom.vtx_x.cend(), geom.vtx_x.begin(), [](double v) { return v * 0.001; });
   std::transform(geom.vtx_y.cbegin(), geom.vtx_y.cend(), geom.vtx_y.begin(), [](double v) { return v * 0.001; });
+  std::transform(geom.all_vertices_x.cbegin(), geom.all_vertices_x.cend(), geom.all_vertices_x.begin(), [](double v) { return v * 0.001; });
+  std::transform(geom.all_vertices_y.cbegin(), geom.all_vertices_y.cend(), geom.all_vertices_y.begin(), [](double v) { return v * 0.001; });
+  auto &bndPolys = geom.boundaryPolygons;
+  std::transform(bndPolys.vtx_x.cbegin(), bndPolys.vtx_x.cend(), bndPolys.vtx_x.begin(), [](double v) { return v * 0.001; });
+  std::transform(bndPolys.vtx_y.cbegin(), bndPolys.vtx_y.cend(), bndPolys.vtx_y.begin(), [](double v) { return v * 0.001; });
 }
 
 quadtree::Box<double> makeBoxAroundPt(double x, double y, double pad) {
@@ -473,26 +669,51 @@ quadtree::Box<double> makeBoxAroundPt(double x, double y, double pad) {
   return {left, bottom, width, height};
 }
 
-bool isNumEdgesBtwnPtsGreaterThanOne(size_t small, size_t large, size_t firstPt, size_t lastPt) {
-  assert(small<=large);
-  if(large == lastPt && small == firstPt) {
-    return false; //difference is one
-  } else {
-    return (large-small > 1);
+//bounding box of the segment [(x0,y0),(x1,y1)] grown by 'pad' on all sides
+quadtree::Box<double> makeBoxAroundSegment(double x0, double y0,
+                                           double x1, double y1, double pad) {
+  const double left = std::min(x0,x1)-pad;
+  const double bottom = std::min(y0,y1)-pad; //'bottom' is the min y corner, see makeBoxAroundPt
+  const double width = std::abs(x1-x0)+(pad*2);
+  const double height = std::abs(y1-y0)+(pad*2);
+  return {left, bottom, width, height};
+}
+
+//squared distance from point (px,py) to the segment [(x0,y0),(x1,y1)]
+double distanceSquaredPtToSegment(double px, double py,
+                                  double x0, double y0, double x1, double y1) {
+  const double dx = x1-x0;
+  const double dy = y1-y0;
+  const double lenSquared = dx*dx + dy*dy;
+  double t = 0; //parametric position of the closest point on the segment
+  if(lenSquared > 0) {
+    t = ((px-x0)*dx + (py-y0)*dy) / lenSquared;
+    t = std::max(0.0, std::min(1.0, t)); //clamp to the segment
   }
+  const double cx = px - (x0 + t*dx);
+  const double cy = py - (y0 + t*dy);
+  return cx*cx + cy*cy;
+}
+
+//number of contour edges between two points, taking the shorter way around the
+//closed loop of 'numPts' points
+int numPtsBetween(int a, int b, int numPts) {
+  assert(numPts > 0);
+  const int diff = std::abs(a-b);
+  return std::min(diff, numPts-diff);
 }
 
 //find pairs of points that are not consecutative, but are within some length
 //tolerance of each other - mark these points as model vertices to help prevent
 //intersecting bsplines
-std::map<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxToleranceSquared, bool debug=false) {
+std::multimap<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxToleranceSquared, bool debug=false, std::string debugPrefix="") {
   assert(geom.numVtx >= 0);
 
   //use a quadtree
   struct Node
   {
     quadtree::Box<double> box;
-    std::size_t id;
+    int id; //index of the contour edge the box bounds
   };
   auto getBox = [](Node* node)
   {
@@ -512,45 +733,84 @@ std::map<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxToleran
                                       bbox.maxY-bbox.minY+(4*padding));
   auto quadtree = quadtree::Quadtree<Node*, decltype(getBox), std::equal_to<Node*>, double>(domain, getBox);
 
+  //The quadtree holds a box per contour edge (edge 'i' runs from point 'i' to
+  // the next point in the loop).  Testing a point against the *segments* of the
+  // opposing side of a channel - instead of against the opposing points - is
+  // needed because the points bounding a narrow channel are often staggered:
+  // the sides can be well within the tolerance of each other while the nearest
+  // pair of points along them is many times the tolerance apart.
   std::vector<Node> nodes;
-  for(size_t i = 0; i < geom.numVtx; i++) {
-    auto box = makeBoxAroundPt(geom.vtx_x.at(i),geom.vtx_y.at(i),padding);
+  nodes.reserve(geom.numVtx);
+  for(int i = 0; i < geom.numVtx; i++) {
+    const int next = geom.getNextPtIdx(i);
+    auto box = makeBoxAroundSegment(geom.vtx_x.at(i),geom.vtx_y.at(i),
+                                    geom.vtx_x.at(next),geom.vtx_y.at(next),
+                                    padding);
     nodes.push_back({box,i});
   }
   for(auto& node : nodes) {
     quadtree.add(&node);
   }
-  auto intersections = quadtree.findAllIntersections();
-  if(debug) {
-    std::cout << "number of point pairs within " << std::sqrt(coincidentVtxToleranceSquared) << "km found: " << intersections.size() << '\n';
-    std::cout << "pt0_id, pt0_x, pt0_y, pt1_id, pt1_x, pt1_y\n";
-    for(auto& [a,b] : intersections) {
-      const int distance = std::abs(static_cast<int>(a->id)-static_cast<int>(b->id));
-      std::cout << a->id << ", " << geom.vtx_x.at(a->id) << ", " << geom.vtx_y.at(a->id) << ", "
-        << b->id << ", " << geom.vtx_x.at(b->id) << ", " << geom.vtx_y.at(b->id) << ", "
-        << distance << "\n";
+
+  //a point may be within the tolerance of multiple non-consecutative points
+  // (common in narrow channels), so a multimap is used to retain every pair -
+  // dropping one would leave its points fit with a bspline that can cross the
+  // channel
+  std::multimap<int,int> longPairs;
+  //pairs are keyed on the smaller index; track them to avoid inserting the
+  // same pair twice (once from each end of the segment)
+  std::set<std::pair<int,int>> seen;
+  for(int pt = 0; pt < geom.numVtx; pt++) {
+    const double px = geom.vtx_x.at(pt);
+    const double py = geom.vtx_y.at(pt);
+    //the box overlap is only a cull - it is an over-estimate that admits
+    // candidates further than the tolerance from the segment itself
+    auto candidates = quadtree.query(makeBoxAroundPt(px,py,padding));
+    for(auto& candidate : candidates) {
+      const int edgeStart = candidate->id;
+      const int edgeEnd = geom.getNextPtIdx(edgeStart);
+      //Skip segments the point is adjacent to along the contour - they are
+      // trivially within the tolerance and are not a channel.  Neighbors must
+      // be skipped (not just the two segments the point bounds) because the
+      // contour is sampled at a spacing near the tolerance, so a point is
+      // routinely within the tolerance of the next segment but one even along
+      // a straight boundary.
+      if(numPtsBetween(pt, edgeStart, geom.numVtx) <= 1 ||
+         numPtsBetween(pt, edgeEnd, geom.numVtx) <= 1) {
+        continue;
+      }
+      const double distSquared =
+        distanceSquaredPtToSegment(px,py,
+                                   geom.vtx_x.at(edgeStart),geom.vtx_y.at(edgeStart),
+                                   geom.vtx_x.at(edgeEnd),geom.vtx_y.at(edgeEnd));
+      if(distSquared > coincidentVtxToleranceSquared) {
+        continue;
+      }
+      //mark the point against both ends of the segment so the whole segment is
+      // forced linear - the neighbor check above guarantees both ends are more
+      // than one edge away from the point
+      for(const int other : {edgeStart, edgeEnd}) {
+        const auto pair = std::make_pair(std::min(pt,other), std::max(pt,other));
+        if(seen.insert(pair).second) {
+          longPairs.insert(pair);
+        }
+      }
     }
-    std::cout << "done\n";
-  }
-  //remove consecutative pairs
-  std::map<int,int> longPairs;
-  const int lastPt = geom.vtx_x.size()-1;
-  for(auto& [a,b] : intersections) {
-    const auto small = std::min(a->id, b->id);
-    const auto large = std::max(a->id, b->id);
-    if(isNumEdgesBtwnPtsGreaterThanOne(small, large, geom.firstContourPt, lastPt)) {
-      assert(longPairs.count(small) == 0);
-      longPairs.insert({small, large});
-    }
   }
   if(debug) {
-    std::cout << "longPairs " << longPairs.size() << "\n";
-    std::cout << "id, min, max\n";
+    std::cout << debugPrefix << "number of narrow channel point pairs within "
+      << std::sqrt(coincidentVtxToleranceSquared) << "km found: " << longPairs.size() << '\n';
+    std::ofstream out(debugPrefix+"narrowChannelPairs.csv");
+    out << "id, pt0_id, pt0_x, pt0_y, pt1_id, pt1_x, pt1_y, ptsBetween, dist\n";
     int i=0;
     for(auto& [a,b] : longPairs) {
-      std::cout << i++ << ", " << a << ", " << b << "\n";
+      const double dist = std::sqrt(getLengthSquared(geom.vtx_x.at(a),geom.vtx_y.at(a),
+                                                     geom.vtx_x.at(b),geom.vtx_y.at(b)));
+      out << i++ << ", "
+        << a << ", " << geom.vtx_x.at(a) << ", " << geom.vtx_y.at(a) << ", "
+        << b << ", " << geom.vtx_x.at(b) << ", " << geom.vtx_y.at(b) << ", "
+        << numPtsBetween(a,b,geom.numVtx) << ", " << dist << "\n";
     }
-    std::cout << "done\n";
   }
   return longPairs;
 }
@@ -558,6 +818,10 @@ std::map<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxToleran
 GeomInfo cleanGeom(GeomInfo &dirty, double coincidentVtxToleranceSquared,
                       bool debug) {
   if(dirty.numVtx == 0) {
+    return dirty;
+  }
+  if(dirty.hasBoundaryTriangles()) {
+    //a boundary-triangle contour is already clean
     return dirty;
   }
   assert(checkVertexUse(dirty));
@@ -683,7 +947,7 @@ int findFirstPt(std::vector<int>& prop, const int offset, const int match) {
  *         isMdlVtx = 1: point bounds two edges which have a narrow angle (> angleTol or < -angleTol) between them
  */
 std::tuple<std::vector<int>,std::vector<int>>
-discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol, double onCurveAngleTol, bool debug) {
+discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol, double onCurveAngleTol, bool debug, std::string debugPrefix) {
   if(geom.numVtx <= 0) { // no internal contour
     return {std::vector<int>(), std::vector<int>()};
   }
@@ -748,19 +1012,49 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
   }
 
   if(debug) {
-    writeToCSV("init.csv", geom, angle, isPointOnCurve, isMdlVtx);
+    writeToCSV(debugPrefix+"init.csv", geom, angle, isPointOnCurve, isMdlVtx);
   }
 
   //mark pairs of points that are within a tolerance of each other as not on
   //smooth curves to force a linear spline through them
-  auto narrowPtPairs = findNarrowChannels(geom, coincidentPtTolSquared);
+  auto narrowPtPairs = findNarrowChannels(geom, coincidentPtTolSquared, debug, debugPrefix);
   for(auto& [a,b] : narrowPtPairs) {
     isPointOnCurve.at(a) = 0;
     isPointOnCurve.at(b) = 0;
   }
 
   if(debug) {
-    writeToCSV("narrowChannels.csv", geom, angle, isPointOnCurve, isMdlVtx);
+    writeToCSV(debugPrefix+"narrowChannels.csv", geom, angle, isPointOnCurve, isMdlVtx);
+  }
+
+  //Force the points on either side of a sharp reversal (a spike or the tip of a
+  //narrow fjord) to be linear.  A cubic spline through such a reversal
+  //overshoots outside of it and can cross the opposing side, producing a model
+  //that cannot be meshed.  The reversal itself is already a model vertex; it is
+  //the curves running into it that have to be straightened.
+  const double reversalTurnTol = 120; //degrees
+  //A neighbor lying on a straight run has no curvature to overshoot with, so
+  //leave it alone - straightening it would only introduce a model vertex in the
+  //middle of a line.  This keeps the rule off of reversals that are an artifact
+  //of the contour closing back on itself, e.g. the free ends of an open arm.
+  const double straightTurnTol = 1; //degrees
+  int numReversalPts = 0;
+  for(int i=geom.firstContourPt; i<geom.numVtx; i++) {
+    if(turnAngleDegrees(geom, i) <= reversalTurnTol) {
+      continue;
+    }
+    numReversalPts++;
+    for(const int nbor : {geom.getPrevPtIdx(i), geom.getNextPtIdx(i)}) {
+      if(isMdlVtx.at(nbor) || turnAngleDegrees(geom, nbor) <= straightTurnTol) {
+        continue;
+      }
+      isPointOnCurve.at(nbor) = 0;
+    }
+  }
+  if(debug) {
+    std::cout << debugPrefix << "number of sharp reversals (turn > "
+      << reversalTurnTol << " deg): " << numReversalPts << "\n";
+    writeToCSV(debugPrefix+"sharpReversals.csv", geom, angle, isPointOnCurve, isMdlVtx);
   }
 
   //eliminate curve segments (consecutive points) that don't have at least four points
@@ -812,7 +1106,7 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
   }
 
   if(debug) {
-    writeToCSV("rmvSegmentsAddVerts.csv", geom, angle, isPointOnCurve, isMdlVtxMod);
+    writeToCSV(debugPrefix+"rmvSegmentsAddVerts.csv", geom, angle, isPointOnCurve, isMdlVtxMod);
   }
   return {isPointOnCurve,isMdlVtxMod};
 }
