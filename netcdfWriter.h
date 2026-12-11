@@ -8,6 +8,7 @@
 
 int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
                           bool convertKmToMeters,
-                          const BoundaryPolygons& boundaryPolygons = BoundaryPolygons());
+                          const BoundaryPolygons& boundaryPolygons = BoundaryPolygons(),
+                          bool debug = false);
 
 #endif

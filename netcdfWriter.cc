@@ -25,7 +25,8 @@
 
 int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
                           bool convertKmToMeters,
-                          const BoundaryPolygons& boundaryPolygons) {
+                          const BoundaryPolygons& boundaryPolygons,
+                          bool debug) {
   const double coordScaling = (convertKmToMeters) ? 1000.0 : 1.0;
   // Get mesh dimensions
   const int numExtraDualVertices = boundaryPolygons.cellPositions.size();
@@ -184,9 +185,11 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
 
   // Append synthetic polygonal-vertex entries for boundary cells whose
   // polygons are not closed by the Simmetrix triangle mesh alone.
-  std::cerr << "DEBUG writeMeshSimToNetCDF: numExtraDualVertices="
-            << numExtraDualVertices << " cellIdxByEnId.size()="
-            << cellIdxByEnId.size() << "\n";
+  if (debug) {
+    std::cerr << "DEBUG writeMeshSimToNetCDF: numExtraDualVertices="
+              << numExtraDualVertices << " cellIdxByEnId.size()="
+              << cellIdxByEnId.size() << "\n";
+  }
   int debugAllNegCount = 0;
   int debugMissingEnIdCount = 0;
   for (int i = 0; i < numExtraDualVertices; i++) {
@@ -208,7 +211,7 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
         auto it = cellIdxByEnId.find(allIdx);
         if (it == cellIdxByEnId.end()) {
           debugMissingEnIdCount++;
-          if (debugMissingEnIdCount <= 10) {
+          if (debug && debugMissingEnIdCount <= 10) {
             std::cerr << "DEBUG entry " << i << " allIdx " << allIdx
                       << " not found in cellIdxByEnId\n";
           }
@@ -224,9 +227,11 @@ int writeMeshSimToNetCDF(pMesh mesh, pGModel model, std::string outputFileName,
     }
     cellIdx++;
   }
-  std::cerr << "DEBUG writeMeshSimToNetCDF: entries with zero resolved "
-               "cells=" << debugAllNegCount << " missingEnIdCount="
-            << debugMissingEnIdCount << "\n";
+  if (debug) {
+    std::cerr << "DEBUG writeMeshSimToNetCDF: entries with zero resolved "
+                 "cells=" << debugAllNegCount << " missingEnIdCount="
+              << debugMissingEnIdCount << "\n";
+  }
 
   // Write dual vertex data
   NC_CHECK(nc_put_var_double(ncid, xDualVertexVarID, xDualVertex.data()));

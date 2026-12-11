@@ -385,7 +385,7 @@ int main(int argc, char **argv) {
       //rather than letting a downstream tool read it as valid
       if (writeMeshSimToNetCDF(mesh, mdlTopo.model, netcdfFileName,
                                convertBackToMeters,
-                               features.outer.boundaryPolygons)) {
+                               features.outer.boundaryPolygons, debug)) {
         std::cerr << "ERROR: failed to write " << netcdfFileName << "\n";
         exit(EXIT_FAILURE);
       }
