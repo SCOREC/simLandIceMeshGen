@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.10)
 project(simLandIceMeshGen VERSION 0.0.1 LANGUAGES CXX C)
 
 enable_testing()
+include(GNUInstallDirs)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(USE_SIMMODSUITE "Enable SimModSuite support" ON)
@@ -17,6 +18,8 @@ endif()
 find_package(BLAS REQUIRED)
 
 find_package(Omega_h REQUIRED)
+
+find_package(Kokkos REQUIRED)
 
 if(USE_SIMMODSUITE)
   find_package(netCDF CONFIG REQUIRED)
@@ -52,6 +55,8 @@ if(USE_SIMMODSUITE)
 
   addExe(generate2dModel)
   addExe(generate2dModelFromMesh)
+  install(TARGETS generate2dModel generate2dModelFromMesh
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
   add_test(NAME simModelGen2dFromMesh_thwaites
     COMMAND ./generate2dModelFromMesh ${testDataDir}/thwaites_basal_effectiveStrain.osh thwaites 1 100 100 "km")
