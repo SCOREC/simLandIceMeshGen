@@ -8,7 +8,6 @@
 #include <cassert> //assert
 
 #include "MeshSim.h"
-#include "SimParasolidKrnl.h"
 #include "SimMessages.h"
 #include "SimInfo.h"
 #include "SimInfoCodes.h"
