@@ -23,6 +23,7 @@ struct ContourSpec {
   std::string units;
   bool failIfCleaned = false;
   bool boundaryTriangles = false;
+  bool open = false;
   std::string boundaryPolygonsFile;
 };
 
@@ -50,6 +51,10 @@ ContourSpec parseContourSpec(const std::string &arg) {
     }
     if (kv == "boundary-triangles") {
       spec.boundaryTriangles = true;
+      continue;
+    }
+    if (kv == "open") {
+      spec.open = true;
       continue;
     }
     auto eq = kv.find('=');
@@ -83,6 +88,12 @@ ContourSpec parseContourSpec(const std::string &arg) {
     std::cerr << "ERROR: --contour is missing required 'file=' option\n";
     exit(EXIT_FAILURE);
   }
+  if (spec.open && spec.boundaryTriangles) {
+    std::cerr << "ERROR: --contour '" << spec.file << "' has both 'open' "
+                 "and 'boundary-triangles'; an open arc cannot be a domain "
+                 "boundary\n";
+    exit(EXIT_FAILURE);
+  }
   if (spec.order < 0) {
     std::cerr << "ERROR: --contour '" << spec.file
                << "' is missing required 'order=' option (0=innermost)\n";
@@ -101,12 +112,17 @@ ContourSpec parseContourSpec(const std::string &arg) {
 // splitIntoInnerAndOuter fires (i.e. the file looks like it defines two
 // contours) this is treated as an error since it's ambiguous which contour
 // the caller wants.
-GeomInfo readSingleContour(const std::string &filename, bool boundaryTriangles, bool debug) {
+GeomInfo readSingleContour(const std::string &filename, bool boundaryTriangles, bool open, bool debug) {
   const auto ext = getFileExtension(filename);
   ModelFeatures features;
   if (ext == ".vtk") {
-    features = readVtkGeom(filename, boundaryTriangles, debug);
+    features = readVtkGeom(filename, boundaryTriangles, debug, open);
   } else if (ext == ".msh") {
+    if (open) {
+      std::cerr << "ERROR: '" << filename << "' the 'open' contour flag is "
+                   "only supported for .vtk files\n";
+      exit(EXIT_FAILURE);
+    }
     if (boundaryTriangles) {
       std::cerr << "ERROR: '" << filename << "' the 'boundary-triangles' "
                    "contour flag is only supported for .vtk files\n";
@@ -186,7 +202,7 @@ int main(int argc, char **argv) {
   const size_t numExpectedPositionalArgs = 5;
   if (positional.size() != numExpectedPositionalArgs || contourSpecs.empty()) {
     std::cerr << "Usage: --contour file=<jigsaw .msh or .vtk file>,order=<N>,units=<m|km>"
-                 "[,fail-if-cleaned][,boundary-triangles] [--contour ...] "
+                 "[,fail-if-cleaned][,boundary-triangles][,open] [--contour ...] "
                  "<output prefix> <coincidentVtxTolerance> <angleTolerance> "
                  "<onCurveAngleTolerance> <createMesh>\n";
     std::cerr << "--contour specifies one nested contour and may be repeated. "
@@ -204,6 +220,10 @@ int main(int argc, char **argv) {
                  "LINES), and POINT_DATA gives each vertex's 0-based position "
                  "in the CW/CCW boundary traversal (-1 for interior points). "
                  "Only supported for .vtk files.\n";
+    std::cerr << "  open: the contour is an open arc (VTK file with n points "
+                 "and n-1 LINES) that is embedded in the face bounded by the "
+                 "outer contour. Only supported for the inner (order=0) "
+                 "contour of two, and only for .vtk files.\n";
     std::cerr << "coincidentVtxTolerance is the mininum allowed "
                  "distance between adjacent vertices in the "
                  "input.  Vertices within the specified distance will "
@@ -247,6 +267,12 @@ int main(int argc, char **argv) {
   }
   std::sort(contourSpecs.begin(), contourSpecs.end(),
       [](const ContourSpec &a, const ContourSpec &b) { return a.order < b.order; });
+  //the outermost contour bounds the domain, so it must be closed
+  if (contourSpecs.back().open) {
+    std::cerr << "ERROR: --contour '" << contourSpecs.back().file
+              << "' is the outermost contour and cannot be 'open'\n";
+    return 1;
+  }
 
   std::cout << "output prefix: " << prefix << " "
             << "coincidentPtTol: " << coincidentPtTol << " "
@@ -257,7 +283,8 @@ int main(int argc, char **argv) {
     std::cout << "contour order " << spec.order << ": file=" << spec.file
               << " units=" << spec.units
               << " fail-if-cleaned=" << spec.failIfCleaned
-              << " boundary-triangles=" << spec.boundaryTriangles << "\n";
+              << " boundary-triangles=" << spec.boundaryTriangles
+              << " open=" << spec.open << "\n";
   }
 
   const auto debug = false;
@@ -267,7 +294,7 @@ int main(int argc, char **argv) {
   std::vector<GeomInfo> contours;
   contours.reserve(numContours);
   for (const auto &spec : contourSpecs) {
-    auto geom = readSingleContour(spec.file, spec.boundaryTriangles, debug);
+    auto geom = readSingleContour(spec.file, spec.boundaryTriangles, spec.open, debug);
     if (!spec.boundaryPolygonsFile.empty()) {
       geom.boundaryPolygons = readBoundaryPolygonsVtk(spec.boundaryPolygonsFile, debug);
     }
@@ -299,6 +326,20 @@ int main(int argc, char **argv) {
   } else {
     features.inner = contours[0];
     features.outer = contours[1];
+  }
+  //an open inner arc is embedded in the outer contour's face, so all of it
+  //must lie inside that face. Touching or crossing the outer contour is not
+  //supported.
+  if (features.inner.isOpen) {
+    for (int i = 0; i < features.inner.numVtx; i++) {
+      const auto x = features.inner.vtx_x[i];
+      const auto y = features.inner.vtx_y[i];
+      if (!isPointInContour(features.outer, x, y)) {
+        std::cerr << "ERROR: open contour point " << i << " (" << x << ", "
+                  << y << ") is not inside the outer contour\n";
+        return 1;
+      }
+    }
   }
 
   std::string modelFileName = prefix + ".smd";
@@ -341,9 +382,20 @@ int main(int argc, char **argv) {
     PointClassification ptClassOuter(features.outer.numVtx);
     BoundaryClassification bndClassInner(features.inner.numVtx);
     BoundaryClassification bndClassOuter(features.outer.numVtx);
+    auto planeBounds = getBoundingPlane(features.outer);
     createEdges(mdlTopo, features.outer, ptClassOuter, bndClassOuter, splinesOuter, isPointOnCurveOuter, isMdlVtxOuter, debug);
     const auto numOuterEdges = (int)mdlTopo.edges.size();
-    createEdges(mdlTopo, features.inner, ptClassInner, bndClassInner, splinesInner, isPointOnCurveInner, isMdlVtxInner, debug);
+    if (features.inner.isOpen) {
+      //the face is bounded by the outer contour alone; the arc's edges are
+      //then created on it. The face must exist first, and createFaces puts
+      //every edge in mdlTopo.edges into the face's loop.
+      createFaces(mdlTopo, planeBounds, true, numOuterEdges, debug);
+      createEdges(mdlTopo, features.inner, ptClassInner, bndClassInner, splinesInner, isPointOnCurveInner, isMdlVtxInner, debug, mdlTopo.faces.at(0));
+    } else {
+      createEdges(mdlTopo, features.inner, ptClassInner, bndClassInner, splinesInner, isPointOnCurveInner, isMdlVtxInner, debug);
+      const bool hasSingleContour = (numContours == 1);
+      createFaces(mdlTopo, planeBounds, hasSingleContour, numOuterEdges, debug);
+    }
 
     const auto paraCoordsOuter = setParametricCoords(features.outer, ptClassOuter, splinesOuter);
     const auto paraCoordsInner = setParametricCoords(features.inner, ptClassInner, splinesInner);
@@ -360,9 +412,6 @@ int main(int argc, char **argv) {
     splinesInner.writeSamplesToCsv(prefix + "_splinesInner.csv");
     splinesOuter.writeSamplesToCsv(prefix + "_splinesOuter.csv");
 
-    auto planeBounds = getBoundingPlane(features.outer);
-    const bool hasSingleContour = (numContours == 1);
-    createFaces(mdlTopo, planeBounds, hasSingleContour, numOuterEdges, debug);
     pGFace outerFace = mdlTopo.faces.at(0);
 
     printModelInfo(mdlTopo.model);

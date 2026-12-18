@@ -128,10 +128,16 @@ Vec2d getVector(GeomInfo& geom, int a, int b) {
 //Magnitude of the change in direction at point 'i', in degrees.  Zero is
 //straight ahead and 180 is a complete reversal.  Unlike the taxicab angle used
 //for topology discovery this is a true euclidean angle, so it is comparable
-//across contours with differing point spacing.
+//across contours with differing point spacing.  The ends of an open arc have
+//no turn, so zero is returned for them.
 double turnAngleDegrees(GeomInfo& geom, int i) {
-  const auto in = getVector(geom, geom.getPrevPtIdx(i), i);
-  const auto out = getVector(geom, i, geom.getNextPtIdx(i));
+  const int prev = geom.getPrevPtIdx(i);
+  const int next = geom.getNextPtIdx(i);
+  if(prev == -1 || next == -1) {
+    return 0;
+  }
+  const auto in = getVector(geom, prev, i);
+  const auto out = getVector(geom, i, next);
   const double cross = crossProduct2d(in, out);
   const double dot = in[0]*out[0] + in[1]*out[1];
   return std::abs(std::atan2(cross, dot)) * (180/M_PI);
@@ -386,7 +392,7 @@ BoundaryPolygons readBoundaryPolygonsVtk(std::string fname, bool debug) {
   return bndPolys;
 }
 
-ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool debug) {
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool debug, bool expectOpen) {
   std::ifstream vtkFile(fname);
   if (!vtkFile.is_open()) {
     fprintf(stderr, "failed to open VTK geom file %s\n", fname.c_str());
@@ -442,6 +448,11 @@ ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool 
                      "'boundary-triangles' contour flag was %sset\n",
             fname.c_str(), hasPolygons ? "has" : "does not have",
             expectBoundaryTriangles ? "" : "not ");
+    exit(EXIT_FAILURE);
+  }
+  if (hasPolygons && expectOpen) {
+    fprintf(stderr, "ERROR: VTK geom file %s: the 'open' contour flag is not "
+                     "supported with 'boundary-triangles'\n", fname.c_str());
     exit(EXIT_FAILURE);
   }
 
@@ -548,6 +559,25 @@ ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles, bool 
     }
   }
 
+  if (!hasPolygons) {
+    //a loop has one line per point, an open arc has one fewer
+    const bool isOpenConnectivity = (geom.numEdges == geom.numVtx - 1);
+    if (isOpenConnectivity != expectOpen) {
+      fprintf(stderr, "ERROR: VTK geom file %s has %d points and %d lines, "
+                       "which is %s contour, but the 'open' contour flag was "
+                       "%sset\n",
+              fname.c_str(), geom.numVtx, geom.numEdges,
+              isOpenConnectivity ? "an open" : "not an open",
+              expectOpen ? "" : "not ");
+      exit(EXIT_FAILURE);
+    }
+  }
+  if (expectOpen) {
+    //an arc is never a bounding box plus inner contour, so it is not split
+    geom.isOpen = true;
+    return {GeomInfo(), geom};
+  }
+
   auto features = splitIntoInnerAndOuter(geom);
   if (features.inner.numVtx > 0) {
     //assert that the inner contour is strictly inside the outer contour
@@ -643,7 +673,11 @@ bool checkVertexUse(GeomInfo &geom, bool debug = false) {
   }
   bool isOk = true;
   for (auto p : vtxCounter) {
-    if (p.second != 2) {
+    //the two ends of an open arc bound one edge each
+    const bool isArcEnd = geom.isOpen &&
+      (p.first == geom.verts.front() || p.first == geom.verts.back());
+    const int expectedUses = isArcEnd ? 1 : 2;
+    if (p.second != expectedUses) {
       std::cout << "vtx " << p.first << " uses " << p.second << "\n";
       isOk = false;
     }
@@ -696,11 +730,11 @@ double distanceSquaredPtToSegment(double px, double py,
 }
 
 //number of contour edges between two points, taking the shorter way around the
-//closed loop of 'numPts' points
-int numPtsBetween(int a, int b, int numPts) {
+//closed loop of 'numPts' points; an open arc has only one way between them
+int numPtsBetween(int a, int b, int numPts, bool isOpen) {
   assert(numPts > 0);
   const int diff = std::abs(a-b);
-  return std::min(diff, numPts-diff);
+  return isOpen ? diff : std::min(diff, numPts-diff);
 }
 
 //find pairs of points that are not consecutative, but are within some length
@@ -739,9 +773,11 @@ std::multimap<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxTo
   // needed because the points bounding a narrow channel are often staggered:
   // the sides can be well within the tolerance of each other while the nearest
   // pair of points along them is many times the tolerance apart.
+  //An open arc has no edge from its last point back to its first.
+  const int numSegments = geom.isOpen ? geom.numVtx-1 : geom.numVtx;
   std::vector<Node> nodes;
-  nodes.reserve(geom.numVtx);
-  for(int i = 0; i < geom.numVtx; i++) {
+  nodes.reserve(numSegments);
+  for(int i = 0; i < numSegments; i++) {
     const int next = geom.getNextPtIdx(i);
     auto box = makeBoxAroundSegment(geom.vtx_x.at(i),geom.vtx_y.at(i),
                                     geom.vtx_x.at(next),geom.vtx_y.at(next),
@@ -775,8 +811,8 @@ std::multimap<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxTo
       // contour is sampled at a spacing near the tolerance, so a point is
       // routinely within the tolerance of the next segment but one even along
       // a straight boundary.
-      if(numPtsBetween(pt, edgeStart, geom.numVtx) <= 1 ||
-         numPtsBetween(pt, edgeEnd, geom.numVtx) <= 1) {
+      if(numPtsBetween(pt, edgeStart, geom.numVtx, geom.isOpen) <= 1 ||
+         numPtsBetween(pt, edgeEnd, geom.numVtx, geom.isOpen) <= 1) {
         continue;
       }
       const double distSquared =
@@ -809,7 +845,7 @@ std::multimap<int,int> findNarrowChannels(GeomInfo& geom, double coincidentVtxTo
       out << i++ << ", "
         << a << ", " << geom.vtx_x.at(a) << ", " << geom.vtx_y.at(a) << ", "
         << b << ", " << geom.vtx_x.at(b) << ", " << geom.vtx_y.at(b) << ", "
-        << numPtsBetween(a,b,geom.numVtx) << ", " << dist << "\n";
+        << numPtsBetween(a,b,geom.numVtx,geom.isOpen) << ", " << dist << "\n";
     }
   }
   return longPairs;
@@ -825,13 +861,19 @@ GeomInfo cleanGeom(GeomInfo &dirty, double coincidentVtxToleranceSquared,
     return dirty;
   }
   assert(checkVertexUse(dirty));
-  // trying to check the the dirty geom has a chain of edges
-  assert(dirty.numEdges == dirty.numVtx);
-  // the edges form a loop
-  assert(dirty.edges.at(0)[0] == dirty.edges.back()[1]);
+  if(dirty.isOpen) {
+    // an open arc is a chain of edges that does not close
+    assert(dirty.numEdges == dirty.numVtx - 1);
+  } else {
+    // trying to check the the dirty geom has a chain of edges
+    assert(dirty.numEdges == dirty.numVtx);
+    // the edges form a loop
+    assert(dirty.edges.at(0)[0] == dirty.edges.back()[1]);
+  }
 
   int numPtsRemoved = 0;
   GeomInfo clean;
+  clean.isOpen = dirty.isOpen;
   clean.vtx_x.reserve(dirty.numVtx);
   clean.vtx_y.reserve(dirty.numVtx);
   // Look for vertices that are nearly coincident
@@ -844,6 +886,16 @@ GeomInfo cleanGeom(GeomInfo &dirty, double coincidentVtxToleranceSquared,
     if (!close) {
       clean.vtx_x.push_back(dirty.vtx_x[i]);
       clean.vtx_y.push_back(dirty.vtx_y[i]);
+    } else if (dirty.isOpen && i == dirty.numVtx - 1) {
+      // keep the end of an open arc and drop the point before it instead
+      if (clean.vtx_x.size() < 2) {
+        std::cerr << "ERROR: open arc collapses to a single point after "
+                     "merging coincident points... exiting\n";
+        exit(EXIT_FAILURE);
+      }
+      numPtsRemoved++;
+      clean.vtx_x.back() = dirty.vtx_x[i];
+      clean.vtx_y.back() = dirty.vtx_y[i];
     } else {
       numPtsRemoved++;
       if (debug) {
@@ -857,20 +909,23 @@ GeomInfo cleanGeom(GeomInfo &dirty, double coincidentVtxToleranceSquared,
   if(debug)
     std::cout << "removed " << numPtsRemoved << " coincident points\n";
 
-  // loops have an equal number of verts and edges
+  // loops have an equal number of verts and edges, open arcs have one
+  // fewer edge
   clean.edges.reserve(dirty.numVtx);
   for (int i = 0; i < clean.numVtx - 1; i++)
     clean.edges.push_back({i, i + 1});
-  clean.edges.push_back({clean.numVtx - 1, 0}); // close the loop
+  if (!clean.isOpen)
+    clean.edges.push_back({clean.numVtx - 1, 0}); // close the loop
 
   clean.numEdges = clean.edges.size();
-  assert(clean.numEdges == clean.numVtx);
+  assert(clean.numEdges == (clean.isOpen ? clean.numVtx - 1 : clean.numVtx));
 
   return clean;
 }
 
 void makeOrientationPositive(GeomInfo& geom, bool debug) {
   if(geom.numVtx == 0) return;
+  if(geom.isOpen) return; //orientation does not apply to an open arc
   if( !isPositiveOrientation(geom) ) {
     if(debug)
       std::cerr << "orientation is not positive... reversing\n";
@@ -989,6 +1044,12 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
   for(int i=geom.firstContourPt; i<geom.numVtx; i++) {
     const int m1 = geom.getPrevPtIdx(i);
     const int p1 = geom.getNextPtIdx(i);
+    if(m1 == -1 || p1 == -1) {
+      //the ends of an open arc are always model vertices
+      angle.push_back(TC::degreesTo(180)); //straight - there is no corner
+      isMdlVtx.push_back(1);
+      continue;
+    }
     const double norm_prev_x = geom.vtx_x.at(m1) - geom.vtx_x.at(i);
     const double norm_prev_y = geom.vtx_y.at(m1) - geom.vtx_y.at(i);
     const double norm_next_x = geom.vtx_x.at(p1) - geom.vtx_x.at(i);
@@ -1004,6 +1065,10 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
   for (int j = geom.firstContourPt;j < geom.numVtx; ++j) {
     const int m1 = geom.getPrevPtIdx(j);
     const int p1 = geom.getNextPtIdx(j);
+    if(m1 == -1 || p1 == -1) {
+      isPointOnCurve.push_back(0); //the end of an open arc is not on a curve
+      continue;
+    }
     const double tc_m1 = isMdlVtx.at(m1) ? smoothAngle : angle.at(m1); //ignore the point if it is a model vtx
     const double tc = angle.at(j);
     const double tc_p1 = isMdlVtx.at(p1) ? smoothAngle : angle.at(p1); //ignore the point if it is a model vtx
@@ -1065,10 +1130,12 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
     std::vector<int> ptsOnCurve;
     ptsOnCurve.push_back(startingCurvePtIdx);
     int ptsVisited = 0; //don't count the first vertex until we close the loop
-    int ptIdx = startingCurvePtIdx+1;
+    int ptIdx = geom.getNextPtIdx(startingCurvePtIdx);
     int maxSegment = 0;
     int minSegment = std::numeric_limits<int>::max();
-    while(ptsVisited < isPointOnCurve.size()-geom.firstContourPt) {
+    //An open arc stops at its last point instead of wrapping.  Its last point
+    //is never on a curve, so the final segment is checked when it is visited.
+    while(ptIdx != -1 && ptsVisited < isPointOnCurve.size()-geom.firstContourPt) {
       if (isPointOnCurve.at(ptIdx) == 1) {
         ptsOnCurve.push_back(ptIdx);
       } else {
@@ -1100,6 +1167,9 @@ discoverTopology(GeomInfo& geom, double coincidentPtTolSquared, double angleTol,
   std::vector<int> isMdlVtxMod(isMdlVtx);
   for (int j = geom.firstContourPt;j < geom.numVtx; ++j) {
     const int m1 = geom.getPrevPtIdx(j);
+    if(m1 == -1) {
+      continue; //the start of an open arc is already a model vertex
+    }
     if( isPointOnCurve.at(m1) == 0 && isPointOnCurve.at(j) == 1 && isMdlVtx.at(m1) != 1) {
       isMdlVtxMod.at(j) = 1;
     }

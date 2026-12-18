@@ -69,6 +69,8 @@ struct GeomInfo {
                                       //that Simmetrix's triangle fan alone
                                       //cannot close; empty if not supplied
   static const int firstContourPt = 0; //FIXME - remove this
+  bool isOpen = false; //true: the points form an open arc, there is no edge
+                       //from the last point back to the first
   bool hasBoundaryTriangles() const {
     return !triangles.empty();
   }
@@ -82,16 +84,17 @@ struct GeomInfo {
     numEdges++;
     edges.push_back({vtxA,vtxB});
   }
+  //returns -1 past either end of an open arc
   int getPrevPtIdx(int i) {
     if(i == firstContourPt) {
-      return vtx_x.size()-1;
+      return isOpen ? -1 : vtx_x.size()-1;
     } else {
       return i-1;
     }
   }
   int getNextPtIdx(int i) {
     if(i == vtx_x.size()-1) {
-      return firstContourPt;
+      return isOpen ? -1 : firstContourPt;
     } else {
       return i+1;
     }
@@ -141,7 +144,9 @@ GeomInfo readOmegahGeom(Omega_h::Library& lib, std::string fname, bool debug = f
 // M. Shimrat, "Algorithm 112: Position of point relative to polygon,"
 // Communications of the ACM, 5(8):434, 1962.
 bool isPointInContour(const GeomInfo& contour, double testx, double testy);
-ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles = false, bool debug = false);
+//'expectOpen' = true: the file's LINES must form an open arc (n points, n-1
+//lines), which is returned as the outer contour with isOpen set
+ModelFeatures readVtkGeom(std::string fname, bool expectBoundaryTriangles = false, bool debug = false, bool expectOpen = false);
 ModelFeatures readJigGeom(std::string fname, bool debug = false);
 
 double getLengthSquared(double ax, double ay, double bx, double by);

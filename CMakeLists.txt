@@ -150,6 +150,26 @@ if(USE_SIMMODSUITE)
       oval 1e-8 120 120 1)
   set_tests_properties(simModelGen2d_oval_vtk PROPERTIES
     PASS_REGULAR_EXPRESSION "Number of vertices in model: 6")
+
+  # an open arc embedded in the face bounded by a square: 4 square + 3 arc
+  # model vertices, 4 square + 2 arc model edges, one face
+  add_test(NAME simModelGen2d_squareWithArc_vtk
+    COMMAND ./generate2dModel
+      --contour file=${testDataDir}/squareWithArc_arc.vtk,order=0,units=km,open
+      --contour file=${testDataDir}/squareWithArc_outer.vtk,order=1,units=km
+      squareWithArc 1e-6 120 30 1)
+  set_tests_properties(simModelGen2d_squareWithArc_vtk PROPERTIES
+    PASS_REGULAR_EXPRESSION "Number of vertices in model: 7(.|\n)*Number of edges in model: 6(.|\n)*Number of faces in model: 1(.|\n)*mesh faces in surface"
+    FAIL_REGULAR_EXPRESSION "SimModSuite error caught")
+
+  # the 'open' flag must match the file's connectivity
+  add_test(NAME simModelGen2d_squareWithArc_missingOpenFlag
+    COMMAND ./generate2dModel
+      --contour file=${testDataDir}/squareWithArc_arc.vtk,order=0,units=km
+      --contour file=${testDataDir}/squareWithArc_outer.vtk,order=1,units=km
+      squareWithArc_missingOpenFlag 1e-6 120 30 0)
+  set_tests_properties(simModelGen2d_squareWithArc_missingOpenFlag PROPERTIES
+    WILL_FAIL TRUE)
 endif()
 
 add_library(curveReader curveReader.cc)
@@ -230,6 +250,11 @@ add_test(NAME testDiscoverTopo_dblMdlVtx
 add_test(NAME testDiscoverTopo_L11pts
   COMMAND ./testDiscoverTopo ${testDataDir}/L_11pts.csv)
 set_tests_properties(testDiscoverTopo_L11pts PROPERTIES
+  PASS_REGULAR_EXPRESSION "number of model vertices: 3")
+# open arc: both ends and the corner are model vertices
+add_test(NAME testDiscoverTopo_openArc
+  COMMAND ./testDiscoverTopo ${testDataDir}/squareWithArc.csv open)
+set_tests_properties(testDiscoverTopo_openArc PROPERTIES
   PASS_REGULAR_EXPRESSION "number of model vertices: 3")
 
 #TEST FOR BSPLINEKOKKOS2D CONSTRUCTOR

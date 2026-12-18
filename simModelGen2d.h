@@ -40,7 +40,10 @@ struct BoundaryClassification {
   BoundaryClassification(int n) : handle(n), nextSegmentEdge(n) {}
 };
 
-void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug=false);
+//'face' = nullptr: the model vertices and edges are created in the region
+//(contours that bound faces). Otherwise they are created on 'face' (an open
+//arc embedded in the face).
+void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug=false, pGFace face=nullptr);
 void createFace(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool debug=false);
 void createFaces(ModelTopo& mdlTopo, PlaneBounds& planeBounds, bool hasSingleContour, int numOuterEdges, bool debug=false);
 void printModelInfo(pGModel model);

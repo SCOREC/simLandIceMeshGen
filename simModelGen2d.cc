@@ -37,7 +37,17 @@ double getPt2PtEdgeLength(pGEdge edge) {
   return std::sqrt(lenSq);
 }
 
-pGEdge fitCurveToContourSimInterp(bool isLinearSpline, pGRegion region, pGVertex first, pGVertex last,
+//create a model vertex in the region, or in the interior of 'face' if it is
+//not null
+pGVertex createModelVertex(pGRegion region, pGFace face, double xyz[3]) {
+  if(face) {
+    return GF_createVertex(face, xyz);
+  }
+  return GR_createVertex(region, xyz);
+}
+
+//if 'face' is not null the edge is created on it, otherwise in the region
+pGEdge fitCurveToContourSimInterp(bool isLinearSpline, pGRegion region, pGFace face, pGVertex first, pGVertex last,
                          std::vector<double>& pts, bool debug=false) {
   assert(pts.size() % 3 == 0); //pts must contain coordinates x1,y1,z1, x2,y2,z2, ...
   const int numPts = pts.size()/3;
@@ -49,7 +59,8 @@ pGEdge fitCurveToContourSimInterp(bool isLinearSpline, pGRegion region, pGVertex
     const int order = 4;
     curve = SCurve_createInterpolatedBSpline(order, numPts, &pts[0], NULL);
   }
-  pGEdge edge = GR_createEdge(region, first, last, curve, 1);
+  pGEdge edge = face ? GF_createEdge(face, first, last, curve, 1)
+                     : GR_createEdge(region, first, last, curve, 1);
   if(numPts>=4 && debug) {
     const auto p2pLength = getPt2PtEdgeLength(edge);
     const auto eLength = GE_length(edge);
@@ -108,7 +119,7 @@ void setClassification(GeomInfo& geom, PointClassification& ptClass, BoundaryCla
   }
 }
 
-void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug) {
+void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClass, BoundaryClassification& bndClass, SplineInterp::SplineInfo& splines, std::vector<int>& isPtOnCurve, std::vector<int>& isMdlVtx, const bool debug, pGFace face) {
   if(geom.numVtx <= 0) { //no contour
     return;
   }
@@ -132,7 +143,7 @@ void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClas
     if(pt == firstPtIdx) { //wrap around
       endMdlVtx = firstMdlVtx;
     } else {
-      endMdlVtx = GR_createVertex(mdlTopo.region, vtx);
+      endMdlVtx = createModelVertex(mdlTopo.region, face, vtx);
       mdlTopo.vertices.push_back(endMdlVtx);
     }
 
@@ -160,7 +171,7 @@ void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClas
       exit(EXIT_FAILURE);
     }
 
-    auto edge = fitCurveToContourSimInterp(isLinearSpline, mdlTopo.region, startingMdlVtx, endMdlVtx, pts, debug);
+    auto edge = fitCurveToContourSimInterp(isLinearSpline, mdlTopo.region, face, startingMdlVtx, endMdlVtx, pts, debug);
     setClassification(geom, ptClass, bndClass, startingCurvePtIdx, ptsOnCurve.size(), startingMdlVtx, endMdlVtx, edge, splines.size());
     if(isLinearSpline) {
       splines.addSpline(SplineInterp::attach_piecewise_linear_curve(pts));
@@ -272,15 +283,23 @@ void createEdges(ModelTopo& mdlTopo, GeomInfo& geom, PointClassification& ptClas
     assert(false);
     exit(EXIT_FAILURE);
   }
+  if(geom.isOpen && (isMdlVtx.front() != 1 || isMdlVtx.back() != 1)) {
+    std::cerr << "Error: both ends of an open arc must be model vertices... exiting\n";
+    exit(EXIT_FAILURE);
+  }
   double vtx[3] = {geom.vtx_x[startingCurvePtIdx], geom.vtx_y[startingCurvePtIdx], 0};
-  firstMdlVtx = startingMdlVtx = GR_createVertex(mdlTopo.region, vtx);
+  firstMdlVtx = startingMdlVtx = createModelVertex(mdlTopo.region, face, vtx);
   mdlTopo.vertices.push_back(firstMdlVtx);
   ptsOnCurve.push_back(startingCurvePtIdx);
 
   State state = State::MdlVtx;
+  //a loop is walked all the way around back to its first model vertex, an
+  //open arc is walked from its first point to its last
+  const int numPtsToVisit = geom.isOpen ? geom.numVtx-1-firstPtIdx
+                                        : isMdlVtx.size()-geom.firstContourPt;
   int ptsVisited = 0; //don't count the first vertex until we close the loop
-  int ptIdx = startingCurvePtIdx+1;
-  while(ptsVisited < isMdlVtx.size()-geom.firstContourPt) {
+  int ptIdx = geom.getNextPtIdx(startingCurvePtIdx);
+  while(ptsVisited < numPtsToVisit) {
     State nextState;
     if(isMdlVtx[ptIdx] == 1) {
       nextState = State::MdlVtx;
