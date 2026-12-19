@@ -198,7 +198,7 @@ public:
     kIdx = 1;
     ctrlOffset = 0;
     for (int i = 1; i < mvCtrlPts2ndDV.extent(0) + 1; i++) {
-      if (i == mvCP2ndDOffsetV(offidx) + 1) {
+      while (i == mvCP2ndDOffsetV(offidx) + 1) {
         oidx++;
         ctrlOffset = mvCP2ndDOffsetV(offidx) + oidx;
         offidx++;
