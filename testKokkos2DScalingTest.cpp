@@ -109,6 +109,7 @@ int main(int argc, char *argv[]) {
       std::vector<double> subPtsX(ptsPerSpline), subPtsY(ptsPerSpline);
       for (int i = 0; i < numSplines; i++) {
         int start = i * ptsPerSpline;
+        //std::cout << "ptsPerSpline: " << ptsPerSpline << std::endl;
         for (int j = start; j < start + ptsPerSpline; j++) {
           subPtsX[j - start] = ptsX[j];
           subPtsY[j - start] = ptsY[j];
@@ -116,8 +117,13 @@ int main(int argc, char *argv[]) {
         if (ptsPerSpline == 2) {
           allSerial[i] =
               SplineInterp::attach_piecewise_linear_curve(subPtsX, subPtsY);
+          
         } else {
           allSerial[i] = SplineInterp::fitCubicSplineToPoints(subPtsX, subPtsY);
+          int order;
+          std::vector<double> ctrlx, knots, weight;
+          allSerial[i].x.getpara(order, ctrlx, knots, weight);
+          //std::cout << "Uniform spline order: " << order << std::endl;
         }
       }
     } else {
@@ -126,17 +132,24 @@ int main(int argc, char *argv[]) {
       for (int i = 0; i < numSplines; i++) {
         std::vector<double> subPtsX(gaussianSplineSize[i]),
             subPtsY(gaussianSplineSize[i]);
+        //std::cout << "Gaussian ptsPerSpline: " << gaussianSplineSize[i] << std::endl;
         for (int j = start; j < start + gaussianSplineSize[i]; j++) {
           subPtsX[j - start] = ptsX[j];
           subPtsY[j - start] = ptsY[j];
         }
         start += gaussianSplineSize[i];
+        int order;
+        std::vector<double> ctrlx, knots, weight;
         if (gaussianSplineSize[i] == 2) {
           allSerial[i] =
               SplineInterp::attach_piecewise_linear_curve(subPtsX, subPtsY);
+          allSerial[i].x.getpara(order, ctrlx, knots, weight);
+          
         } else {
           allSerial[i] = SplineInterp::fitCubicSplineToPoints(subPtsX, subPtsY);
+          allSerial[i].x.getpara(order, ctrlx, knots, weight);
         }
+        //std::cout << "Gaussian spline order: " << order << std::endl;
       }
     }
     double serialSplineCreationTime = timer.seconds();
@@ -205,6 +218,14 @@ int main(int argc, char *argv[]) {
     Kokkos::View<double *[2], MemSpace> res = kokkosBSP.eval1stDeriv(kokkosBSPCSR);
     Kokkos::fence();
     double kokkos1stDerivTime = timer.seconds();
+    for (int i = 0; i < 100; i++) {
+      res = Kokkos::View<double * [2], MemSpace>();
+      timer.reset();
+      res = kokkosBSP.eval1stDeriv(kokkosBSPCSR);
+      Kokkos::fence();
+      kokkos1stDerivTime = timer.seconds();
+      std::cout << "Iteration " << i << ", first derivative duration: " << kokkos1stDerivTime << std::endl;
+    }
     auto resMirror =
         Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), res);
 
@@ -212,9 +233,9 @@ int main(int argc, char *argv[]) {
     timer.reset();
     if (disableSerial == "no") {
       for (int i = 0; i < evalAt.size() * numSplines; i++) {
-        double xDiff = std::fabs(resMirror(i, 0)) - std::fabs(serialResX[i]);
-        double yDiff = std::fabs(resMirror(i, 1)) - std::fabs(serialResY[i]);
-        if (xDiff > EPSILON || yDiff > EPSILON) {
+        double xDiff = std::fabs(resMirror(i, 0) - serialResX[i]);
+        double yDiff = std::fabs(resMirror(i, 1) - serialResY[i]);
+        if (xDiff > EPSILON || yDiff > EPSILON || std::isnan(resMirror(i, 0)) || std::isnan(resMirror(i, 1))) {
           std::cout << "1st Deriv Test " << i + 1
                   << " failed, eval at: " << evalAt[i] << std::endl;
           std::cout << "Difference: x = " << xDiff << " y = " << yDiff
@@ -255,9 +276,9 @@ int main(int argc, char *argv[]) {
     timer.reset();
     if (disableSerial == "no") {
       for (int i = 0; i < evalAt.size() * numSplines; i++) {
-        double xDiff = std::fabs(resMirror(i, 0)) - std::fabs(serialResX[i]);
-        double yDiff = std::fabs(resMirror(i, 1)) - std::fabs(serialResY[i]);
-        if (xDiff > EPSILON || yDiff > EPSILON) {
+        double xDiff = std::fabs(resMirror(i, 0) - serialResX[i]);
+        double yDiff = std::fabs(resMirror(i, 1) - serialResY[i]);
+        if (xDiff > EPSILON || yDiff > EPSILON || std::isnan(resMirror(i, 0)) || std::isnan(resMirror(i, 1))) {
           std::cout << "2nd Deriv Test " << i + 1
                   << "  failed, eval at: " << evalAt[i] << std::endl;
           std::cout << "Difference: x = " << xDiff << " y = " << yDiff
