@@ -82,10 +82,10 @@ int main(int argc, char *argv[]) {
       double derivX = serialBSP.x.evalSecondDeriv(evalAt[i]);
       double derivY = serialBSP.y.evalSecondDeriv(evalAt[i]);
 
-      double xDiff = std::fabs(derivX) - std::fabs(mvRes(i, 0));
-      double yDiff = std::fabs(derivY) - std::fabs(mvRes(i, 1));
+      double xDiff = std::fabs(derivX - mvRes(i, 0));
+      double yDiff = std::fabs(derivY - mvRes(i, 1));
 
-      if (xDiff > EPSILON || yDiff > EPSILON) {
+      if (xDiff > EPSILON || yDiff > EPSILON || std::isnan(derivX) || std::isnan(derivY)) {
         std::cout << "Test " << i + 1 << " failed, eval at: " << evalAt[i]
                   << std::endl;
         std::cout << "Difference: x = " << xDiff << " y = " << derivY
