@@ -283,28 +283,24 @@ public:
                                       derivSplines.offset.extent(0) - 1));
     Kokkos::View<double *[2], MemSpace> res("resultDeriv1", resultSize);
     int offsetSize = derivSplines.offset.extent(0);
-    Kokkos::parallel_for(
-        "parallel De Boor's for 1st derivative", offsetSize - 1,
-        KOKKOS_CLASS_LAMBDA(const int i) {
-          int knotsStart = knotsOffset(i);
-          int knotsEnd = knotsOffset(i + 1);
-          int cp1Start = cp1stDOffset(i);
-          int cp1End = cp1stDOffset(i + 1);
-          for (int j = derivSplines.offset(i); j < derivSplines.offset(i + 1);
-               j++) {
-            auto x = Kokkos::subview(derivSplines.paraCoor,
-                                     j - derivSplines.offset(i));
-            auto splineIdx = Kokkos::subview(derivSplines.splineIdx, i);
-            auto splineOrder = Kokkos::subview(order, splineIdx());
-            eval1stDerivDeBoor(
-                x(), j, res, splineOrder(),
-                Kokkos::subview(knots,
-                                std::pair<int, int>(knotsStart, knotsEnd)),
-                Kokkos::subview(ctrlPts1stD,
-                                std::pair<int, int>(cp1Start, cp1End),
-                                Kokkos::ALL()));
-          }
-        });
+
+    Kokkos::parallel_for("parallel De Boor's for 1st derivative", offsetSize - 1, 
+      KOKKOS_CLASS_LAMBDA(const int i) {
+      //Modified version, search up spline order based on spline index
+      auto splineIdx = Kokkos::subview(derivSplines.splineIdx, i);
+      auto splineOrder = Kokkos::subview(order, splineIdx());
+      int knotsStart = knotsOffset(splineIdx());
+      int knotsEnd = knotsOffset(splineIdx()+1);
+      int cp1Start = cp1stDOffset(splineIdx());
+      int cp1End = cp1stDOffset(splineIdx()+1);
+
+      for (int j = derivSplines.offset(i); j < derivSplines.offset(i+1); j++) {
+        auto x = Kokkos::subview(derivSplines.paraCoor, j - derivSplines.offset(i));
+        eval1stDerivDeBoor(x(), j, res, splineOrder(), Kokkos::subview(knots, std::pair<int, int>(knotsStart, knotsEnd)), Kokkos::subview(ctrlPts1stD, std::pair<int, int>(cp1Start, cp1End), Kokkos::ALL()));
+      }
+
+    }); 
+
     return res;
   }
 
@@ -366,28 +362,29 @@ public:
                                       derivSplines.offset.extent(0) - 1));
     Kokkos::View<double *[2], MemSpace> res("resultDeriv2", resultSize);
     int offsetSize = derivSplines.offset.extent(0);
+    //Modified to search for splineIdx based on given value in CSR
     Kokkos::parallel_for(
-        "parallel De Boor's for 2nd derivative", offsetSize - 1,
-        KOKKOS_CLASS_LAMBDA(const int i) {
-          int knotsStart = knotsOffset(i);
-          int knotsEnd = knotsOffset(i + 1);
-          int cp2Start = cp2ndDOffset(i);
-          int cp2End = cp2ndDOffset(i + 1);
-          for (int j = derivSplines.offset(i); j < derivSplines.offset(i + 1);
-               j++) {
-            auto x = Kokkos::subview(derivSplines.paraCoor,
-                                     j - derivSplines.offset(i));
-            auto splineIdxSub = Kokkos::subview(derivSplines.splineIdx, i);
-            auto splineOrder = Kokkos::subview(order, splineIdxSub());
-            eval2ndDerivDeBoor(
-                x(), j, res, splineOrder(),
-                Kokkos::subview(knots,
-                                std::pair<int, int>(knotsStart, knotsEnd)),
-                Kokkos::subview(ctrlPts2ndD,
-                                std::pair<int, int>(cp2Start, cp2End),
-                                Kokkos::ALL()));
-          }
-        });
+      "parallel De Boor's for 2nd derivative", offsetSize - 1,
+      KOKKOS_CLASS_LAMBDA(const int i ) {
+        auto splineIdx = Kokkos::subview(derivSplines.splineIdx, i);
+        auto splineOrder = Kokkos::subview(order, splineIdx());
+        int knotsStart = knotsOffset(splineIdx());
+        int knotsEnd = knotsOffset(splineIdx() + 1);
+        int cp2Start = cp2ndDOffset(splineIdx());
+        int cp2End = cp2ndDOffset(splineIdx() + 1);
+        for (int j = derivSplines.offset(i); j < derivSplines.offset(i + 1);
+             j++) {
+          auto x = Kokkos::subview(derivSplines.paraCoor,
+                                   j - derivSplines.offset(i));
+          eval2ndDerivDeBoor(
+              x(), j, res, splineOrder(),
+              Kokkos::subview(knots, 
+                              std::pair<int, int>(knotsStart, knotsEnd)),
+              Kokkos::subview(ctrlPts2ndD,
+                              std::pair<int, int>(cp2Start, cp2End), 
+                              Kokkos::ALL()));
+        }
+    });
     return res;
   }
 
