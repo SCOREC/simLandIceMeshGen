@@ -296,6 +296,13 @@ public:
 
       for (int j = derivSplines.offset(i); j < derivSplines.offset(i+1); j++) {
         auto x = Kokkos::subview(derivSplines.paraCoor, j - derivSplines.offset(i));
+        //Clamp the parametric coordinate to range [0, 1]
+        if (x() > 1) {
+          x() = 1.0;
+        }
+        else if (x() < 0) {
+          x() = 0.0;
+        }
         eval1stDerivDeBoor(x(), j, res, splineOrder(), Kokkos::subview(knots, std::pair<int, int>(knotsStart, knotsEnd)), Kokkos::subview(ctrlPts1stD, std::pair<int, int>(cp1Start, cp1End), Kokkos::ALL()));
       }
 
@@ -317,6 +324,7 @@ public:
     int lKnot = order - 1;
     int resultOrder = order - 2;
     int leftPt = 0;
+
     while (knots(lKnot + 1) < x) {
       lKnot++;
       leftPt++;
@@ -376,6 +384,13 @@ public:
              j++) {
           auto x = Kokkos::subview(derivSplines.paraCoor,
                                    j - derivSplines.offset(i));
+          //Clamp the parametric coordinate to [0, 1]
+          if (x() > 1) {
+            x() = 1.0;
+          }
+          else if (x() < 0) {
+            x() = 0.0;
+          }
           eval2ndDerivDeBoor(
               x(), j, res, splineOrder(),
               Kokkos::subview(knots, 
